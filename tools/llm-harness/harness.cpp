@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
     std::sort(cases.begin(), cases.end());
     cases.erase(std::unique(cases.begin(), cases.end()), cases.end());
 
-    int total = 0, valid = 0, prompt_tokens = 0, prompt_cached = 0, gen_tokens = 0;
+    int total = 0, valid = 0, talk_total = 0, talk_valid = 0, prompt_tokens = 0, prompt_cached = 0, gen_tokens = 0;
     double prompt_ms = 0, gen_ms = 0;
     for (const auto &base : cases) {
         std::string name = base.filename().string();
@@ -151,6 +151,8 @@ int main(int argc, char **argv) {
                 pokersi::GenerateStats tstats;
                 std::string treply = pokersi::generate(engine, talk_msgs, talk_grammar, 48, temp, seed + r + 1000, nullptr, &tstats);
                 bool tok = nlohmann::json::accept(treply);
+                talk_total++;
+                talk_valid += tok;
                 std::printf("  %-18s %s %4d(%3dc)+%-3d tok %5.0f+%-5.0f ms %2d rs  %s\n", "talk", tok ? "ok " : "BAD",
                             tstats.prompt_tokens, tstats.prompt_cached, tstats.generated_tokens, tstats.prompt_ms, tstats.generate_ms,
                             tstats.grammar_resamples, treply.c_str());
@@ -161,12 +163,16 @@ int main(int argc, char **argv) {
     }
     if (total > 0) {
         int eval_tokens = prompt_tokens - prompt_cached;
-        std::printf("\n%d/%d valid JSON | prompt %.0f tok/s (avg %d tok, %d cached) | generation %.1f tok/s (avg %d tok) | "
+        double prompt_tok_s = prompt_ms > 0 ? eval_tokens / (prompt_ms / 1000.0) : 0.0;
+        double gen_tok_s = gen_ms > 0 ? gen_tokens / (gen_ms / 1000.0) : 0.0;
+        std::printf("\n%d/%d valid JSON", valid, total);
+        if (talk_total > 0) std::printf(" (%d/%d valid talk)", talk_valid, talk_total);
+        std::printf(" | prompt %.0f tok/s (avg %d tok, %d cached) | generation %.1f tok/s (avg %d tok) | "
                     "avg %.0f ms per decision\n",
-                    valid, total, eval_tokens / (prompt_ms / 1000.0), prompt_tokens / total, prompt_cached / total,
-                    gen_tokens / (gen_ms / 1000.0), gen_tokens / total, (prompt_ms + gen_ms) / total);
+                    prompt_tok_s, prompt_tokens / total, prompt_cached / total,
+                    gen_tok_s, gen_tokens / total, (prompt_ms + gen_ms) / total);
     }
     pokersi::free_engine(engine);
     llama_backend_free();
-    return valid == total ? 0 : 1;
+    return (valid == total && talk_valid == talk_total) ? 0 : 1;
 }
