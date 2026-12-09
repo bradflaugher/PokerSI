@@ -39,12 +39,14 @@ struct Engine {
     llama_model *model = nullptr;
     llama_context *ctx = nullptr;
     common_chat_templates_ptr templates;
+    std::vector<llama_token> cached_tokens;  // tokens currently in sequence 0 of the KV cache
     std::atomic<bool> cancelled{false};
 };
 
 /** Timings of the last generate() call, for the harness and logs. */
 struct GenerateStats {
     int prompt_tokens = 0;
+    int prompt_cached = 0;  // prompt tokens reused from the KV cache
     int generated_tokens = 0;
     double prompt_ms = 0;
     double generate_ms = 0;
@@ -160,8 +162,11 @@ inline double ms_since(const int64_t start_us) { return (ggml_time_us() - start_
 
 /**
  * Samples one token. Like llama.cpp's common_sampler: sample from the plain
- * chain first and only run the (slow, whole-vocabulary) grammar when the
- * pick breaks it. Accepts the token into both samplers.
+ * chain first and only run the grammar when the pick breaks it. When a
+ * resample is needed, check the top-K logits first so 150k-260k vocabularies
+ * don't spend seconds scanning every token; only fall back to the full
+ * vocabulary if none of the top-K tokens are legal. Accepts the token into
+ * both samplers.
  */
 inline llama_token sample(llama_context *ctx, llama_sampler *chain, llama_sampler *grammar,
                           std::vector<llama_token_data> &cur, int *resamples = nullptr) {
@@ -182,10 +187,32 @@ inline llama_token sample(llama_context *ctx, llama_sampler *chain, llama_sample
         if (std::isinf(single_p.data[0].logit)) {
             if (resamples) (*resamples)++;
             fill();
-            cur_p = {cur.data(), cur.size(), -1, false};
-            llama_sampler_apply(grammar, &cur_p);
-            llama_sampler_apply(chain, &cur_p);
-            token = cur_p.data[cur_p.selected].id;
+            // Fast path: test only the top-K highest-logit tokens against the grammar.
+            constexpr size_t kFastTopK = 128;
+            bool picked = false;
+            if (cur.size() > kFastTopK) {
+                std::nth_element(cur.begin(), cur.begin() + kFastTopK, cur.end(),
+                                 [](const llama_token_data &a, const llama_token_data &b) { return a.logit > b.logit; });
+                llama_token_data_array top_p = {cur.data(), kFastTopK, -1, false};
+                llama_sampler_apply(grammar, &top_p);
+                size_t valid = 0;
+                for (size_t i = 0; i < kFastTopK; i++) {
+                    if (!std::isinf(cur[i].logit)) cur[valid++] = cur[i];
+                }
+                if (valid > 0) {
+                    llama_token_data_array valid_p = {cur.data(), valid, -1, false};
+                    llama_sampler_apply(chain, &valid_p);
+                    token = valid_p.data[valid_p.selected].id;
+                    picked = true;
+                }
+            }
+            if (!picked) {
+                fill();
+                cur_p = {cur.data(), cur.size(), -1, false};
+                llama_sampler_apply(grammar, &cur_p);
+                llama_sampler_apply(chain, &cur_p);
+                token = cur_p.data[cur_p.selected].id;
+            }
         }
         llama_sampler_accept(grammar, token);
     }
@@ -226,20 +253,52 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
         trimmed.insert(trimmed.end(), tokens.end() - (keep - head), tokens.end());
         tokens.swap(trimmed);
     }
+    if (tokens.empty()) return {};
     stats->prompt_tokens = static_cast<int>(tokens.size());
 
-    llama_memory_clear(llama_get_memory(engine->ctx), true);
+    // Reuse any matching prefix already sitting in sequence 0 of the KV cache
+    // (e.g. a table-talk follow-up right after a decision, or the same character
+    // acting twice in a row). Always decode at least the last prompt token so
+    // logits at index -1 are fresh. Hybrid/recurrent models that can't trim a
+    // partial prefix return false from seq_rm and fall back to a full clear.
+    llama_memory_t mem = llama_get_memory(engine->ctx);
+    size_t common = 0;
+    const size_t max_common = std::min(engine->cached_tokens.size(), tokens.size() - 1);
+    while (common < max_common && engine->cached_tokens[common] == tokens[common]) common++;
+
+    if (common > 0) {
+        bool kept = llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common), -1) &&
+                    llama_memory_seq_pos_max(mem, 0) == static_cast<llama_pos>(common) - 1;
+        if (kept) {
+            engine->cached_tokens.resize(common);
+        } else {
+            llama_memory_clear(mem, true);
+            engine->cached_tokens.clear();
+            common = 0;
+        }
+    } else {
+        llama_memory_clear(mem, true);
+        engine->cached_tokens.clear();
+    }
+    stats->prompt_cached = static_cast<int>(common);
 
     int64_t start = ggml_time_us();
     const int n_batch = static_cast<int>(llama_n_batch(engine->ctx));
-    for (size_t pos = 0; pos < tokens.size(); pos += n_batch) {
+    for (size_t pos = common; pos < tokens.size(); pos += n_batch) {
         int n = std::min(n_batch, static_cast<int>(tokens.size() - pos));
         llama_batch batch = llama_batch_get_one(tokens.data() + pos, n);
         if (llama_decode(engine->ctx, batch) != 0) {
             POKERSI_LOGE("prompt decode failed");
+            llama_memory_clear(mem, true);
+            engine->cached_tokens.clear();
             return {};
         }
-        if (engine->cancelled.load()) return {};
+        engine->cached_tokens.insert(engine->cached_tokens.end(), tokens.begin() + pos, tokens.begin() + pos + n);
+        if (engine->cancelled.load()) {
+            llama_memory_clear(mem, true);
+            engine->cached_tokens.clear();
+            return {};
+        }
     }
     stats->prompt_ms = ms_since(start);
 
@@ -290,8 +349,11 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
         llama_batch batch = llama_batch_get_one(&token, 1);
         if (llama_decode(engine->ctx, batch) != 0) {
             POKERSI_LOGE("decode failed after %d tokens", i);
+            llama_memory_clear(mem, true);
+            engine->cached_tokens.clear();
             break;
         }
+        engine->cached_tokens.push_back(token);
     }
     stats->generate_ms = ms_since(start);
     return output;

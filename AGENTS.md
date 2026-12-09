@@ -89,15 +89,19 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
   self-contained prompt: persona + rules + what that seat can see + legal
   actions + the seat's current made hand in words (tiny models can't read
   poker hands reliably), its strength, and a one-word piece of advice the
-  persona may ignore. The reply is constrained by a GBNF grammar to
-  `{"action": "...", "amount": N, "say": "..."}` (or a discard list),
-  decision first so a small model can't talk itself out of it, then
-  clamped to a legal action by `LegalActions.coerce`. If generation fails
-  or times out, `HouseBot` decides instead and the hand carries on.
-- **Fast enough to play.** A character only talks on some turns
-  (`TalkPlan.speak`: more often when spoken to or facing a bet); on a quiet
-  turn the prompt leaves the talk out and the grammar has no `say`, so the
-  model reads and writes less. The system prompt is the same either way.
+  persona may ignore. The decision is generated first on its own, constrained
+  by a GBNF grammar to `{"action": "...", "amount": N}` (or a discard list)
+  so a small model can't talk itself out of it or time out on chatter, then
+  clamped to a legal action by `LegalActions.coerce`. If the decision step
+  fails or times out, `HouseBot` decides instead and the hand carries on.
+- **Fast enough to play.** Decision and table talk are separated: the model
+  always decides first with a short quiet prompt and stops the instant the
+  JSON closes. On turns when a character talks (`TalkPlan.speak`: more often
+  when spoken to or facing a bet), a short follow-up turn generates
+  `{"say": "..."}` under a shorter timeout, reusing the decision's KV cache
+  prefix in `pokersi-llm.h`; if table talk times out or fails, the model's
+  decision is still kept. Grammar resamples check the top-K logits before
+  scanning the full vocabulary. The system prompt is the same either way.
   SETTINGS > FAST FOLD (on by default): once the player has folded, the
   rest of the hand plays out at once, each opponent's `HouseBot` deciding.
   While an opponent thinks, the player can tick an advance action

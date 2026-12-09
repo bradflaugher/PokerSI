@@ -57,9 +57,11 @@ download a model.
   (a name, a procedural pixel face, a personality) played by the loaded
   model. Every decision is a fresh, self-contained prompt: the persona, the
   rules, what that seat can see, the legal actions and its current hand in
-  plain words. The reply is held to a tiny JSON shape by a grammar
-  (`{"action": "raise", "amount": 120, "say": "..."}`, the decision first), the line it says
-  shows up in a speech bubble, and the action is clamped to something legal.
+  plain words. The move is generated first on its own, held to a tiny JSON
+  shape by a grammar (`{"action": "raise", "amount": 120}`) and clamped to
+  something legal; optional table talk (`{"say": "..."}`) runs as a short
+  follow-up reusing the decision's cache, so slow chatter never delays or
+  overrides the move.
 - **Table talk.** The characters chat in speech bubbles (SETTINGS > TABLE
   TALK, on by default; off makes every turn a quiet, quicker one). Each turn a character gets a
   different nudge (react to the last bet, answer whoever spoke, tease
