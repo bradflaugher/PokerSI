@@ -11,6 +11,7 @@ data class ChatMessage(val role: String, val content: String) {
     companion object {
         fun system(content: String) = ChatMessage("system", content)
         fun user(content: String) = ChatMessage("user", content)
+        fun assistant(content: String) = ChatMessage("assistant", content)
     }
 }
 
@@ -162,6 +163,22 @@ object PokerPrompt {
             appendLine("You already said ${plan.mine.joinToString(", ") { "\"$it\"" }}. Don't repeat yourself.")
         }
         appendLine("For \"say\", as ${voiceShort(persona)}: ${plan.hint} Keep your cards secret.")
+    }
+
+    /**
+     * Follow-up user message for optional table talk after the model has
+     * already decided. Paired with the decision prompt and the model's
+     * decision reply so llama.cpp can reuse the KV cache of the decision turn.
+     */
+    fun talkFollowUp(persona: Persona, plan: TalkPlan): String = buildString {
+        if (plan.others.isNotEmpty()) {
+            appendLine("Table talk:")
+            for (line in plan.others) appendLine("- ${line.speaker}: \"${line.text}\"")
+        }
+        if (plan.mine.isNotEmpty()) {
+            appendLine("You already said ${plan.mine.joinToString(", ") { "\"$it\"" }}. Don't repeat yourself.")
+        }
+        append("Now add your table talk (\"say\") as ${voiceShort(persona)}: ${plan.hint} One short, funny sentence under 12 words, JSON only: {\"say\": \"...\"}. Keep your cards secret.")
     }
 
     /** "an old-west cowboy" from "an old-west cowboy: says howdy...". */

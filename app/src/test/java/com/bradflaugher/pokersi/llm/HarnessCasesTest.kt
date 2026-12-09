@@ -23,10 +23,14 @@ class HarnessCasesTest {
         dir!!.mkdirs()
         Fixtures.all.entries.forEachIndexed { i, (name, context) ->
             val seatName = context.seats.first { it.seat == context.seat }.name
-            val messages = PokerPrompt.build(context, personaFor(i).copy(name = seatName))
-            File(dir, "$name.system.txt").writeText(messages[0].content)
-            File(dir, "$name.user.txt").writeText(messages[1].content)
-            File(dir, "$name.gbnf").writeText(PokerGrammar.forContext(context))
+            val persona = personaFor(i).copy(name = seatName)
+            val plan = TalkPlan.make(context, persona, com.bradflaugher.pokersi.engine.TableTalk(), kotlin.random.Random(i + 1), alwaysSpeak = true)
+            val quietMessages = PokerPrompt.build(context, persona, plan.copy(speak = false, catchphraseOk = false))
+            File(dir, "$name.system.txt").writeText(quietMessages[0].content)
+            File(dir, "$name.user.txt").writeText(quietMessages[1].content)
+            File(dir, "$name.gbnf").writeText(PokerGrammar.forContext(context, speak = false))
+            File(dir, "$name.talk.txt").writeText(PokerPrompt.talkFollowUp(persona, plan))
+            File(dir, "$name.talk.gbnf").writeText(PokerGrammar.talk())
         }
     }
 

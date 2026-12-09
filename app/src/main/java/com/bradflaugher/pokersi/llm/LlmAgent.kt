@@ -14,13 +14,19 @@ import java.util.Locale
 import kotlin.random.Random
 
 /**
- * A seat played by the local model as [persona]. Each decision is one
- * grammar-constrained generation; the say text streams to the speech bubble
- * as it is written. Anything that goes wrong (no model, timeout, an
- * unusable reply) hands the decision to [fallback], keeping any table talk
- * the model already produced.
+ * A seat played by the local model as [persona]. Decisions and table talk are
+ * separated into two grammar-constrained steps:
+ *  1. Decision only (short, quiet prompt, no `say`), stopping as soon as the
+ *     JSON object closes so the model never stalls on chatter.
+ *  2. Optional table talk (only on talking turns), sent as a short follow-up
+ *     turn that reuses the decision's KV cache, streaming to the speech bubble
+ *     under a shorter timeout. If table talk times out or fails, the model's
+ *     decision is kept.
  *
- * [talk] is the table's shared memory of what was said: the prompt shows the
+ * Anything that goes wrong during the decision step (no model, timeout, an
+ * unusable reply) hands the decision to [fallback].
+ *
+ * [talk] is the table's shared memory of what was said: the follow-up shows the
  * latest lines and a hint of what to talk about (see [TalkPlan]), and a line
  * that repeats something already said is held back while it streams and then
  * swapped for a fresh House Bot line, or silence.
@@ -37,6 +43,12 @@ class LlmAgent(
     private val alwaysTalks: Boolean = false,
     /** SETTINGS > TABLE TALK, asked at each decision: when off, every turn is a quiet one. */
     private val talks: () -> Boolean = { true },
+    /** Token cap for the decision-only first pass. */
+    private val decisionMaxTokens: Int = 32,
+    /** Token cap for the optional table-talk follow-up pass. */
+    private val talkMaxTokens: Int = 48,
+    /** Shorter timeout for optional table talk: timing out here never drops the decision. */
+    private val talkTimeoutMs: Long = 8_000,
 ) : PlayerAgent {
     private val who = persona.name
 
@@ -52,30 +64,113 @@ class LlmAgent(
         lastHintKind = plan.kind
         // Off-turn, the catchphrase counts as already said.
         val avoid = if (plan.catchphraseOk || persona.catchphrase.isBlank()) emptyList() else listOf(persona.catchphrase)
-        val messages = PokerPrompt.build(context, persona, plan)
-        val grammar = PokerGrammar.forContext(context, plan.speak)
-        AiLog.add(AiLogKind.PROMPT, who, { "hand ${context.handNumber}, ${context.street}: ${if (plan.speak) plan.hint else "(quiet turn)"}" }) {
-            messages.joinToString("\n\n") { "[${it.role}]\n${it.content.trimEnd()}" }
+
+        // Step 1: decision only (quiet prompt, compact grammar, stops on closing brace).
+        val quietPlan = plan.copy(speak = false, catchphraseOk = false)
+        val decisionMessages = PokerPrompt.build(context, persona, quietPlan)
+        val decisionGrammar = PokerGrammar.forContext(context, speak = false)
+        AiLog.add(AiLogKind.PROMPT, who, { "hand ${context.handNumber}, ${context.street}: decision" }) {
+            decisionMessages.joinToString("\n\n") { "[${it.role}]\n${it.content.trimEnd()}" }
         }
-        AiLog.add(AiLogKind.GRAMMAR, who, { "grammar (${grammar.lines().size} rules)" }) { grammar }
+        AiLog.add(AiLogKind.GRAMMAR, who, { "grammar (${decisionGrammar.lines().size} rules)" }) { decisionGrammar }
         val replyId = AiLog.add(AiLogKind.REPLY, who, { "streaming…" })
 
-        // What the bubble shows (whole words): kept if the House Bot has to decide.
-        var shown: String? = null
         var firstTokenAt = 0L
         var tokens = 0
-        val raw = try {
+        var lastSoFar = ""
+        val decisionRaw = try {
             engine.generate(
-                messages = messages,
-                grammar = grammar,
-                maxTokens = maxTokens,
+                messages = decisionMessages,
+                grammar = decisionGrammar,
+                maxTokens = minOf(maxTokens, decisionMaxTokens),
                 temperature = persona.temperature,
                 seed = random.nextInt(Int.MAX_VALUE),
                 timeoutMs = timeoutMs,
             ) { soFar ->
                 tokens++
                 if (firstTokenAt == 0L) firstTokenAt = now()
+                lastSoFar = soFar
                 AiLog.update(replyId, body = soFar)
+                // Stop the moment the decision JSON closes: no extra decode for EOS.
+                !soFar.trimEnd().endsWith("}")
+            }
+        } catch (e: TimeoutCancellationException) {
+            AiLog.update(replyId, title = "timed out")
+            // If the complete decision JSON already arrived before the timeout, keep it.
+            val salvaged = lastSoFar.takeIf { it.trimEnd().endsWith("}") }
+            salvaged ?: return fallBack(context, onChatter, null, "timed out after ${timeoutMs / 1000} s", start, avoid, quiet = !plan.speak)
+        } catch (e: CancellationException) {
+            AiLog.update(replyId, title = "cancelled")
+            throw e
+        } catch (e: Exception) {
+            AiLog.update(replyId, title = "failed")
+            return fallBack(context, onChatter, null, "error: ${e.message}", start, avoid, quiet = !plan.speak)
+        }
+        val decisionEnd = now()
+        AiLog.update(replyId, title = "${decisionRaw.length} chars", body = decisionRaw)
+
+        val decisionReply = LlmReply.parse(decisionRaw, context.legal, context.holeCards.size)
+        val decision = decisionReply.decision
+            ?: return fallBack(context, onChatter, null, "unusable reply: $decisionRaw", start, avoid, quiet = !plan.speak)
+
+        // Step 2: optional table talk, reusing the decision's KV cache. Never invalidates the decision.
+        var talkTiming: String? = null
+        val say = if (plan.speak) {
+            val (rawSay, tTiming) = generateTalk(decisionMessages, decisionRaw, plan, decision, avoid, onChatter)
+            talkTiming = tTiming
+            fresh(rawSay, decision, context, avoid)?.also(onChatter)
+        } else {
+            null
+        }
+
+        AiLog.add(AiLogKind.DECISION, who, {
+            val coerced = if (decisionReply.parsed != null && decisionReply.parsed != decision) " (model said ${describe(decisionReply.parsed)})" else ""
+            val talkNote = talkTiming?.let { " + talk $it" }.orEmpty()
+            "${describe(decision)}$coerced · ${timing(start, firstTokenAt, decisionEnd, tokens)}$talkNote"
+        }) { say?.let { "say: \"$it\"" } ?: "say: (nothing)" }
+        return AgentReply(decision, say)
+    }
+
+    /**
+     * Generates optional table talk as a short follow-up turn. Returns the raw
+     * line (or whatever whole words streamed before a timeout/failure) and a
+     * timing summary for the debug console.
+     */
+    private suspend fun generateTalk(
+        decisionMessages: List<ChatMessage>,
+        decisionRaw: String,
+        plan: TalkPlan,
+        decision: Decision,
+        avoid: List<String>,
+        onChatter: (String) -> Unit,
+    ): Pair<String?, String> {
+        val talkStart = now()
+        val talkMessages = decisionMessages +
+            ChatMessage.assistant(decisionRaw) +
+            ChatMessage.user(PokerPrompt.talkFollowUp(persona, plan))
+        val talkGrammar = PokerGrammar.talk()
+        val talkTimeout = minOf(timeoutMs, talkTimeoutMs)
+        AiLog.add(AiLogKind.PROMPT, who, { "table talk: ${plan.hint}" }) {
+            "[user]\n${talkMessages.last().content.trimEnd()}"
+        }
+        AiLog.add(AiLogKind.GRAMMAR, who, { "talk grammar (${talkGrammar.lines().size} rules)" }) { talkGrammar }
+        val talkReplyId = AiLog.add(AiLogKind.REPLY, who, { "streaming…" })
+
+        var shown: String? = null
+        var firstTokenAt = 0L
+        var tokens = 0
+        val talkRaw = try {
+            engine.generate(
+                messages = talkMessages,
+                grammar = talkGrammar,
+                maxTokens = minOf(maxTokens, talkMaxTokens),
+                temperature = persona.temperature,
+                seed = random.nextInt(Int.MAX_VALUE),
+                timeoutMs = talkTimeout,
+            ) { soFar ->
+                tokens++
+                if (firstTokenAt == 0L) firstTokenAt = now()
+                AiLog.update(talkReplyId, body = soFar)
                 val full = LlmReply.sayPrefix(soFar, Int.MAX_VALUE)
                 val say = full?.let { LlmReply.sayPrefix(soFar) }
                 // Whole words only until the say is closed: a cut-off word can't be judged yet. Punctuation
@@ -90,32 +185,33 @@ class LlmAgent(
                     shown = words
                     onChatter(words)
                 }
-                // The decision comes first; stop once the say has run long (it gets trimmed anyway).
-                full == null || full.length <= PokerGrammar.SAY_MAX + 10
+                // Stop as soon as the say closes, or if it has run past the display cap.
+                !sayClosed.containsMatchIn(soFar) && (full == null || full.length <= PokerGrammar.SAY_MAX + 10)
             }
         } catch (e: TimeoutCancellationException) {
-            AiLog.update(replyId, title = "timed out")
-            return fallBack(context, onChatter, shown, "timed out after ${timeoutMs / 1000} s", start, avoid, quiet = !plan.speak)
+            val elapsed = now() - talkStart
+            AiLog.update(talkReplyId, title = "timed out")
+            AiLog.add(AiLogKind.ERROR, who, { "table talk timed out — keeping ${describe(decision)}" }) {
+                "after $elapsed ms (budget ${talkTimeout} ms)"
+            }
+            return shown to "${elapsed} ms (timed out)"
         } catch (e: CancellationException) {
-            AiLog.update(replyId, title = "cancelled")
+            AiLog.update(talkReplyId, title = "cancelled")
             throw e
         } catch (e: Exception) {
-            AiLog.update(replyId, title = "failed")
-            return fallBack(context, onChatter, shown, "error: ${e.message}", start, avoid, quiet = !plan.speak)
+            val elapsed = now() - talkStart
+            AiLog.update(talkReplyId, title = "failed")
+            AiLog.add(AiLogKind.ERROR, who, { "table talk failed — keeping ${describe(decision)}" }) {
+                "after $elapsed ms\n${e.message}"
+            }
+            return shown to "${elapsed} ms (failed)"
         }
-        val end = now()
-        AiLog.update(replyId, title = "${raw.length} chars", body = raw)
+        val talkEnd = now()
+        AiLog.update(talkReplyId, title = "${talkRaw.length} chars", body = talkRaw)
 
         // A say cut off by the token limit keeps only its whole words, as the bubble showed it.
-        val reply = LlmReply.parse(raw, context.legal, context.holeCards.size).let { if (sayClosed.containsMatchIn(raw)) it else it.copy(say = shown) }
-        val decision = reply.decision ?: return fallBack(context, onChatter, reply.say ?: shown, "unusable reply: $raw", start, avoid, quiet = !plan.speak)
-        val say = fresh(reply.say ?: shown, decision, context, avoid)
-        say?.let(onChatter)
-        AiLog.add(AiLogKind.DECISION, who, {
-            val coerced = if (reply.parsed != null && reply.parsed != decision) " (model said ${describe(reply.parsed)})" else ""
-            "${describe(decision)}$coerced · ${timing(start, firstTokenAt, end, tokens)}"
-        }) { say?.let { "say: \"$it\"" } ?: "say: (nothing)" }
-        return AgentReply(decision, say)
+        val parsedSay = if (sayClosed.containsMatchIn(talkRaw)) LlmReply.sayPrefix(talkRaw)?.takeIf { it.isNotEmpty() } else shown
+        return (parsedSay ?: shown) to timing(talkStart, firstTokenAt, talkEnd, tokens)
     }
 
     /**

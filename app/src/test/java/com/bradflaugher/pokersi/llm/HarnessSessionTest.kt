@@ -59,8 +59,20 @@ class HarnessSessionTest {
         ): String {
             val dir = Files.createTempDirectory("pokersi-session").toFile()
             try {
-                File(dir, "step.system.txt").writeText(messages[0].content)
-                File(dir, "step.user.txt").writeText(messages[1].content)
+                fun esc(s: String) = buildString(s.length + 16) {
+                    append('"')
+                    for (c in s) when (c) {
+                        '\\' -> append("\\\\")
+                        '"' -> append("\\\"")
+                        '\n' -> append("\\n")
+                        '\r' -> append("\\r")
+                        '\t' -> append("\\t")
+                        else -> append(c)
+                    }
+                    append('"')
+                }
+                val json = messages.joinToString(",", "[", "]") { """{"role":${esc(it.role)},"content":${esc(it.content)}}""" }
+                File(dir, "step.messages.json").writeText(json)
                 grammar?.let { File(dir, "step.gbnf").writeText(it) }
                 val process = ProcessBuilder(
                     bin.path, "-m", model.path, "-d", dir.path, "-o", File(dir, "out").path,

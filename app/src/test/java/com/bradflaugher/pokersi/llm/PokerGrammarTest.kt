@@ -88,6 +88,12 @@ class PokerGrammarTest {
     fun sayCannotBreakOutOfItsString() {
         val say = rules(PokerGrammar.forContext(Fixtures.turnFlush)).getValue("sayc")
         assertEquals("""[^"\\\x00-\x1F]""", say)
+        val quiet = rules(PokerGrammar.forContext(Fixtures.turnFlush, speak = false))
+        assertFalse("quiet grammar omits unused say rule", "say" in quiet)
+        assertFalse("quiet grammar omits unused sayc rule", "sayc" in quiet)
+        val talk = rules(PokerGrammar.talk())
+        assertEquals("""[^"\\\x00-\x1F]""", talk.getValue("sayc"))
+        assertTrue(talk.getValue("root").contains("""\"say\":"""))
     }
 
     @Test

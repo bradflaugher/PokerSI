@@ -87,23 +87,41 @@ int main(int argc, char **argv) {
     std::vector<fs::path> cases;
     for (const auto &e : fs::directory_iterator(cases_dir)) {
         std::string name = e.path().filename().string();
-        const std::string suffix = ".user.txt";
-        if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
-            cases.push_back(e.path().parent_path() / name.substr(0, name.size() - suffix.size()));
+        const std::string user_suffix = ".user.txt";
+        const std::string msg_suffix = ".messages.json";
+        if (name.size() > user_suffix.size() && name.compare(name.size() - user_suffix.size(), user_suffix.size(), user_suffix) == 0) {
+            cases.push_back(e.path().parent_path() / name.substr(0, name.size() - user_suffix.size()));
+        } else if (name.size() > msg_suffix.size() && name.compare(name.size() - msg_suffix.size(), msg_suffix.size(), msg_suffix) == 0) {
+            cases.push_back(e.path().parent_path() / name.substr(0, name.size() - msg_suffix.size()));
         }
     }
     std::sort(cases.begin(), cases.end());
+    cases.erase(std::unique(cases.begin(), cases.end()), cases.end());
 
-    int total = 0, valid = 0, prompt_tokens = 0, gen_tokens = 0;
+    int total = 0, valid = 0, talk_total = 0, talk_valid = 0, prompt_tokens = 0, prompt_cached = 0, gen_tokens = 0;
     double prompt_ms = 0, gen_ms = 0;
     for (const auto &base : cases) {
         std::string name = base.filename().string();
-        std::vector<common_chat_msg> messages(2);
-        messages[0].role = "system";
-        messages[0].content = read_file(base.string() + ".system.txt");
-        messages[1].role = "user";
-        messages[1].content = read_file(base.string() + ".user.txt");
+        std::vector<common_chat_msg> messages;
+        if (fs::exists(base.string() + ".messages.json")) {
+            auto arr = nlohmann::json::parse(read_file(base.string() + ".messages.json"));
+            for (const auto &item : arr) {
+                common_chat_msg msg;
+                msg.role = item.at("role").get<std::string>();
+                msg.content = item.at("content").get<std::string>();
+                messages.push_back(std::move(msg));
+            }
+        } else {
+            messages.resize(2);
+            messages[0].role = "system";
+            messages[0].content = read_file(base.string() + ".system.txt");
+            messages[1].role = "user";
+            messages[1].content = read_file(base.string() + ".user.txt");
+        }
         std::string grammar = use_grammar && fs::exists(base.string() + ".gbnf") ? read_file(base.string() + ".gbnf") : "";
+        bool has_talk = fs::exists(base.string() + ".talk.txt");
+        std::string talk_user = has_talk ? read_file(base.string() + ".talk.txt") : "";
+        std::string talk_grammar = (use_grammar && fs::exists(base.string() + ".talk.gbnf")) ? read_file(base.string() + ".talk.gbnf") : "";
 
         std::ofstream reply_file(fs::path(out_dir) / (name + ".reply.txt"), std::ios::binary);
         for (int r = 0; r < runs; r++) {
@@ -113,23 +131,48 @@ int main(int argc, char **argv) {
             total++;
             valid += ok;
             prompt_tokens += stats.prompt_tokens;
+            prompt_cached += stats.prompt_cached;
             gen_tokens += stats.generated_tokens;
             prompt_ms += stats.prompt_ms;
             gen_ms += stats.generate_ms;
-            std::printf("%-20s %s %4d+%-3d tok %5.0f+%-5.0f ms %2d rs  %s\n", name.c_str(), ok ? "ok " : "BAD",
-                        stats.prompt_tokens, stats.generated_tokens, stats.prompt_ms, stats.generate_ms,
+            std::printf("%-20s %s %4d(%3dc)+%-3d tok %5.0f+%-5.0f ms %2d rs  %s\n", name.c_str(), ok ? "ok " : "BAD",
+                        stats.prompt_tokens, stats.prompt_cached, stats.generated_tokens, stats.prompt_ms, stats.generate_ms,
                         stats.grammar_resamples, reply.c_str());
+            if (has_talk && ok) {
+                auto talk_msgs = messages;
+                common_chat_msg asst;
+                asst.role = "assistant";
+                asst.content = reply;
+                common_chat_msg usr;
+                usr.role = "user";
+                usr.content = talk_user;
+                talk_msgs.push_back(std::move(asst));
+                talk_msgs.push_back(std::move(usr));
+                pokersi::GenerateStats tstats;
+                std::string treply = pokersi::generate(engine, talk_msgs, talk_grammar, 48, temp, seed + r + 1000, nullptr, &tstats);
+                bool tok = nlohmann::json::accept(treply);
+                talk_total++;
+                talk_valid += tok;
+                std::printf("  %-18s %s %4d(%3dc)+%-3d tok %5.0f+%-5.0f ms %2d rs  %s\n", "talk", tok ? "ok " : "BAD",
+                            tstats.prompt_tokens, tstats.prompt_cached, tstats.generated_tokens, tstats.prompt_ms, tstats.generate_ms,
+                            tstats.grammar_resamples, treply.c_str());
+            }
             std::fflush(stdout);
             reply_file << reply << "\n";
         }
     }
     if (total > 0) {
-        std::printf("\n%d/%d valid JSON | prompt %.0f tok/s (avg %d tok) | generation %.1f tok/s (avg %d tok) | "
+        int eval_tokens = prompt_tokens - prompt_cached;
+        double prompt_tok_s = prompt_ms > 0 ? eval_tokens / (prompt_ms / 1000.0) : 0.0;
+        double gen_tok_s = gen_ms > 0 ? gen_tokens / (gen_ms / 1000.0) : 0.0;
+        std::printf("\n%d/%d valid JSON", valid, total);
+        if (talk_total > 0) std::printf(" (%d/%d valid talk)", talk_valid, talk_total);
+        std::printf(" | prompt %.0f tok/s (avg %d tok, %d cached) | generation %.1f tok/s (avg %d tok) | "
                     "avg %.0f ms per decision\n",
-                    valid, total, prompt_tokens / (prompt_ms / 1000.0), prompt_tokens / total,
-                    gen_tokens / (gen_ms / 1000.0), gen_tokens / total, (prompt_ms + gen_ms) / total);
+                    prompt_tok_s, prompt_tokens / total, prompt_cached / total,
+                    gen_tok_s, gen_tokens / total, (prompt_ms + gen_ms) / total);
     }
     pokersi::free_engine(engine);
     llama_backend_free();
-    return valid == total ? 0 : 1;
+    return (valid == total && talk_valid == talk_total) ? 0 : 1;
 }

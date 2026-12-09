@@ -172,21 +172,26 @@ class TableTalkPromptTest {
         assertTrue("never the same kind twice running", plans.zipWithNext().none { (a, b) -> a.kind == b.kind })
     }
 
-    /** A model that always says [say], streaming it a word at a time. */
-    private class ScriptedBackend(var reply: String) : LlmBackend {
+    /** A model that returns [replies] in order (repeating the last), streaming each a word at a time. */
+    private class ScriptedBackend(private vararg val replies: String) : LlmBackend {
         override val isReady = true
         var prompts = mutableListOf<List<ChatMessage>>()
+        var grammars = mutableListOf<String?>()
+        val reply: String get() = replies.first()
         override suspend fun generate(
             messages: List<ChatMessage>, grammar: String?, maxTokens: Int, temperature: Float, seed: Int, timeoutMs: Long,
             onText: (String) -> Boolean,
         ): String {
+            val call = prompts.size
             prompts += messages
+            grammars += grammar
+            val out = replies[minOf(call, replies.lastIndex)]
             var i = 0
-            while (i < reply.length) {
-                i = reply.indexOf(' ', i + 1).let { if (it < 0) reply.length else it }
-                onText(reply.substring(0, i))
+            while (i < out.length) {
+                i = out.indexOf(' ', i + 1).let { if (it < 0) out.length else it }
+                if (!onText(out.substring(0, i))) break
             }
-            return reply
+            return out
         }
     }
 
@@ -210,9 +215,10 @@ class TableTalkPromptTest {
 
     @Test
     fun thePromptSaysNotToMentionTheCards() = runBlocking {
-        val backend = ScriptedBackend("""{"action": "check", "amount": 0, "say": "Yeehaw!"}""")
+        val backend = ScriptedBackend("""{"action": "check", "amount": 0}""", """{"say": "Yeehaw!"}""")
         LlmAgent(backend, cowboy, houseBot, TableTalk(), alwaysTalks = true).decide(context)
-        assertTrue(backend.prompts.single()[1].content.contains("Keep your cards secret."))
+        assertEquals(2, backend.prompts.size)
+        assertTrue(backend.prompts[1].last().content.contains("Keep your cards secret."))
     }
 
     @Test
@@ -251,7 +257,10 @@ class TableTalkPromptTest {
     @Test
     fun aFreshLineStreamsAndIsKept() = runBlocking {
         val talk = talkWith("Miss Quill" to "Shhh! I'm raising.")
-        val backend = ScriptedBackend("""{"action": "check", "amount": 0, "say": "Howdy, Miss Quill, my horse says hush."}""")
+        val backend = ScriptedBackend(
+            """{"action": "check", "amount": 0}""",
+            """{"say": "Howdy, Miss Quill, my horse says hush."}""",
+        )
         val agent = LlmAgent(backend, cowboy, houseBot, talk, alwaysTalks = true)
         val bubble = mutableListOf<String>()
         val reply = agent.decide(context) { bubble += it }
@@ -259,26 +268,35 @@ class TableTalkPromptTest {
         assertTrue("it streamed", bubble.size > 2)
         // The agent doesn't record; the table does once the line is said.
         assertEquals(1, talk.recent(10).size)
-        val prompt = backend.prompts.single()[1].content
-        assertTrue(prompt.contains("Miss Quill: \"Shhh! I'm raising.\""))
+        // Decision first (quiet), then a multi-turn follow-up that reuses the decision prefix.
+        assertEquals(2, backend.prompts.size)
+        assertTrue(backend.prompts[0][1].content.contains("Stay quiet this turn"))
+        assertEquals(listOf("system", "user", "assistant", "user"), backend.prompts[1].map { it.role })
+        assertEquals(backend.prompts[0][0], backend.prompts[1][0])
+        assertEquals(backend.prompts[0][1], backend.prompts[1][1])
+        assertTrue(backend.prompts[1].last().content.contains("Miss Quill: \"Shhh! I'm raising.\""))
     }
 
     @Test
     fun theConsoleRecordsOnlyWhenEnabled() = runBlocking {
         AiLog.enabled = false
-        val backend = ScriptedBackend("""{"action": "raise", "amount": 99999, "say": "Yeehaw!"}""")
+        val backend = ScriptedBackend("""{"action": "raise", "amount": 99999}""", """{"say": "Yeehaw!"}""")
         LlmAgent(backend, cowboy, houseBot, alwaysTalks = true).decide(context)
         assertTrue(AiLog.entries.value.isEmpty())
 
         AiLog.enabled = true
-        LlmAgent(backend, cowboy, houseBot, alwaysTalks = true).decide(context)
+        val backend2 = ScriptedBackend("""{"action": "raise", "amount": 99999}""", """{"say": "Yeehaw!"}""")
+        LlmAgent(backend2, cowboy, houseBot, alwaysTalks = true).decide(context)
         val kinds = AiLog.entries.value.map { it.kind }
-        assertEquals(listOf(AiLogKind.PROMPT, AiLogKind.GRAMMAR, AiLogKind.REPLY, AiLogKind.DECISION), kinds)
+        assertEquals(
+            listOf(AiLogKind.PROMPT, AiLogKind.GRAMMAR, AiLogKind.REPLY, AiLogKind.PROMPT, AiLogKind.GRAMMAR, AiLogKind.REPLY, AiLogKind.DECISION),
+            kinds,
+        )
         val entries = AiLog.entries.value
         assertTrue(entries[0].body.contains("[system]") && entries[0].body.contains("[user]"))
-        assertEquals(backend.reply, entries[2].body)
+        assertEquals(backend2.reply, entries[2].body)
         // Coerced: the console shows what the model asked for.
-        assertTrue(entries[3].title, entries[3].title.startsWith("RAISE 1060 (model said RAISE 99999)"))
+        assertTrue(entries[6].title, entries[6].title.startsWith("RAISE 1060 (model said RAISE 99999)"))
         AiLog.enabled = false
         assertTrue("switching off forgets", AiLog.entries.value.isEmpty())
     }
@@ -301,31 +319,83 @@ class TableTalkPromptTest {
     }
 
     @Test
-    fun aFallbackAfterAStreamedLineNeverFlashesTheHouseBotsLine() = runBlocking {
+    fun aTalkFailureKeepsTheModelsDecisionAndStreamedWords() = runBlocking {
         val line = "Howdy there, my horse Biscuit says hush"
-        val dies = object : LlmBackend {
+        var calls = 0
+        val diesOnTalk = object : LlmBackend {
             override val isReady = true
             override suspend fun generate(
                 messages: List<ChatMessage>, grammar: String?, maxTokens: Int, temperature: Float, seed: Int, timeoutMs: Long,
                 onText: (String) -> Boolean,
             ): String {
-                onText("""{"action": "check", "amount": 0, "say": "$line""")
+                calls++
+                if (calls == 1) return """{"action": "raise", "amount": 120}"""
+                onText("""{"say": "$line""")
                 error("boom")
             }
         }
+        var fallbackCalled = false
         val chatty = object : PlayerAgent {
             override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply {
+                fallbackCalled = true
                 onChatter("House!")
                 return AgentReply(Decision.Check, "House!")
             }
         }
         val bubble = mutableListOf<String>()
-        val reply = LlmAgent(dies, cowboy, chatty, TableTalk(), alwaysTalks = true).decide(context) { bubble += it }
-        assertEquals(Decision.Check, reply.decision)
+        val reply = LlmAgent(diesOnTalk, cowboy, chatty, TableTalk(), alwaysTalks = true).decide(context) { bubble += it }
+        assertFalse("House Bot must not override a completed decision", fallbackCalled)
+        assertEquals(Decision.RaiseTo(120), reply.decision)
         // Up to its last whole word: the stream died, so "hush" may have been cut off.
         val kept = line.substringBeforeLast(' ')
         assertEquals("the model's line is kept", kept, reply.say)
         assertTrue("streamed: $bubble", bubble.none { it == "House!" })
         assertEquals(kept, bubble.last())
+    }
+
+    @Test
+    fun aTalkTimeoutKeepsTheModelsDecisionQuietly() = runBlocking {
+        var calls = 0
+        val slowTalk = object : LlmBackend {
+            override val isReady = true
+            override suspend fun generate(
+                messages: List<ChatMessage>, grammar: String?, maxTokens: Int, temperature: Float, seed: Int, timeoutMs: Long,
+                onText: (String) -> Boolean,
+            ): String {
+                calls++
+                if (calls == 1) return """{"action": "raise", "amount": 200}"""
+                kotlinx.coroutines.withTimeout(1) { kotlinx.coroutines.delay(100) }
+                return ""
+            }
+        }
+        var fallbackCalled = false
+        val fallback = object : PlayerAgent {
+            override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply {
+                fallbackCalled = true
+                return AgentReply(Decision.Check, "House!")
+            }
+        }
+        val reply = LlmAgent(slowTalk, cowboy, fallback, TableTalk(), alwaysTalks = true, talkTimeoutMs = 50).decide(context)
+        assertFalse("House Bot must not run when only talk timed out", fallbackCalled)
+        assertEquals(Decision.RaiseTo(200), reply.decision)
+        assertEquals(null, reply.say)
+    }
+
+    @Test
+    fun aDecisionSalvagedBeforeTimeoutIsKept() = runBlocking {
+        val lateTimeout = object : LlmBackend {
+            override val isReady = true
+            override suspend fun generate(
+                messages: List<ChatMessage>, grammar: String?, maxTokens: Int, temperature: Float, seed: Int, timeoutMs: Long,
+                onText: (String) -> Boolean,
+            ): String {
+                onText("""{"action": "raise", "amount": 150}""")
+                kotlinx.coroutines.withTimeout(1) { kotlinx.coroutines.delay(100) }
+                return ""
+            }
+        }
+        val reply = LlmAgent(lateTimeout, cowboy, houseBot, TableTalk(), alwaysTalks = false, talks = { false }).decide(context)
+        assertEquals(Decision.RaiseTo(150), reply.decision)
+        assertEquals(null, reply.say)
     }
 }

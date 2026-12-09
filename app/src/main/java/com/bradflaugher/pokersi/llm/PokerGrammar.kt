@@ -57,10 +57,11 @@ object PokerGrammar {
             if (option.range != null) "$head\" ${intRange(option.range.first, option.range.last)}"
             else "$head${option.amount}\""
         }
-        return rules(
+        val lines = mutableListOf(
             if (speak) """root ::= "{\"action\": " action ", \"say\": \"" say "\"}"""" else """root ::= "{\"action\": " action "}"""",
             "action ::= $actions",
         )
+        return rules(lines, includeSay = speak)
     }
 
     /** Grammar for a draw / discard decision over [handSize] cards; without [speak], the reply has no say. */
@@ -72,12 +73,16 @@ object PokerGrammar {
         val list = (min..max).joinToString(" | ") { n ->
             if (n == 0) "\"\"" else List(n) { "pos" }.joinToString(" \", \" ")
         }
-        return rules(
+        val lines = mutableListOf(
             if (speak) """root ::= "{\"discard\": [" list "], \"say\": \"" say "\"}"""" else """root ::= "{\"discard\": [" list "]}"""",
             "list ::= $list",
             "pos ::= $positions",
         )
+        return rules(lines, includeSay = speak)
     }
+
+    /** Grammar for an optional table-talk reply after the decision has already been made. */
+    fun talk(): String = rules(listOf("""root ::= "{\"say\": \"" say "\"}""""), includeSay = true)
 
     /** The grammar for whatever [context] asks for, with or without the say ([speak]). */
     fun forContext(context: DecisionContext, speak: Boolean = true): String {
@@ -88,8 +93,10 @@ object PokerGrammar {
     // No quotes, backslashes or control characters: the say text needs no escaping.
     // Its length is not bounded here: sayc{1,80} makes llama.cpp's grammar
     // sampler seconds slower per rejected token. LlmReply trims it instead.
-    private fun rules(vararg lines: String): String =
-        (lines.toList() + "say ::= sayc+" +"""sayc ::= [^"\\\x00-\x1F]""").joinToString("\n", postfix = "\n")
+    private fun rules(lines: List<String>, includeSay: Boolean): String {
+        val all = if (includeSay) lines + "say ::= sayc+" + """sayc ::= [^"\\\x00-\x1F]""" else lines
+        return all.joinToString("\n", postfix = "\n")
+    }
 
     /** A GBNF expression matching exactly the decimal integers in [lo]..[hi] (no leading zeros). */
     fun intRange(lo: Int, hi: Int): String {
