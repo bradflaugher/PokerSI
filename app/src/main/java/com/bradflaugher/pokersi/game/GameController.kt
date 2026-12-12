@@ -76,6 +76,15 @@ data class Pacing(
         return maxOf((hold * speedFactor).toLong(), TYPE_MS_PER_CHAR * text.length + READ_END_MS)
     }
 
+    /**
+     * Real time to let a sit-down greeting type out and be read before the
+     * first turn starts (0 in [Instant]).
+     */
+    fun greetingHoldAt(text: String, speedFactor: Double): Long {
+        if (dealMs <= 0) return 0
+        return maxOf((dealMs * speedFactor).toLong(), minOf(GREETING_MAX_MS, TYPE_MS_PER_CHAR * text.length + READ_END_MS))
+    }
+
     companion object {
         /** No pauses at all, and table talk stays until the street ends: tests. */
         val Instant = Pacing(0, 0, 0, 0, 0, chatterHoldMs = 0)
@@ -83,6 +92,7 @@ data class Pacing(
         /** The speech bubble's typewriter pace (SpeechBubble's 40 characters a second). */
         const val TYPE_MS_PER_CHAR = 25L
         private const val READ_END_MS = 800L
+        private const val GREETING_MAX_MS = 2_200L
     }
 }
 
@@ -660,18 +670,33 @@ class GameController(
         selected = emptySet()
         boardLimit = null
         phase = TablePhase.Playing
-        // Newcomers say hello.
-        if (tableTalk.value) arrivals.forEach { seat ->
-            val p = profiles.getOrNull(seat) ?: return@forEach
-            p.catchphrase.takeIf { it.isNotBlank() }?.let {
-                setChatter(seat, it)
-                talk.record(p.name, it)
+        // One newcomer says hello (preferring someone not immediately first to act,
+        // so the greeting isn't erased mid-typewriter before the player can read it).
+        var greeting: String? = null
+        if (tableTalk.value && arrivals.isNotEmpty()) {
+            val candidates = arrivals.sorted().mapNotNull { seat ->
+                val p = profiles.getOrNull(seat) ?: return@mapNotNull null
+                val phrase = p.catchphrase.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                Triple(seat, p.name, phrase)
+            }
+            val greeter = candidates.firstOrNull { it.first != h.toAct } ?: candidates.firstOrNull()
+            if (greeter != null) {
+                val (seat, name, phrase) = greeter
+                setChatter(seat, phrase)
+                talk.record(name, phrase)
+                greeting = phrase
             }
         }
         AiLog.add(AiLogKind.TABLE, TABLE, { "hand ${h.handNumber}: ${h.variant.displayName}, blinds ${h.stakes.smallBlind}/${h.stakes.bigBlind}" })
         var logged = h.history.size
         publish()
-        pause(pacing.dealMs)
+        if (greeting != null) {
+            awaitUnpaused()
+            val wait = pacing.greetingHoldAt(greeting, speed.value.factor)
+            if (wait > 0) delay(wait)
+        } else {
+            pause(pacing.dealMs)
+        }
 
         var street = h.street
         var shownBoard = h.board.size
@@ -682,7 +707,9 @@ class GameController(
                 shownBoard = h.board.size
                 // Advance actions last one betting round.
                 clearPreAction()
-                clearChatter()
+                // When bubbles expire on their own hold, let a just-finished line stay
+                // readable across the street deal instead of flashing away after 350 ms.
+                if (pacing.chatterHoldMs <= 0) clearChatter()
                 publish()
                 if (!outOfIt(h)) pause(pacing.streetMs)
             }

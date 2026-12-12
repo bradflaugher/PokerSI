@@ -19,6 +19,7 @@ enum class SoundVolume(val gain: Float, val label: String) {
 /** Player preferences, persisted in [prefs] and observable as StateFlows. */
 class Settings(private val prefs: SharedPreferences) {
     private val _sound = MutableStateFlow(prefs.getBoolean(KEY_SOUND, true))
+    private val _music = MutableStateFlow(prefs.getBoolean(KEY_MUSIC, true))
     private val _haptics = MutableStateFlow(prefs.getBoolean(KEY_HAPTICS, true))
     private val _crt = MutableStateFlow(prefs.getBoolean(KEY_CRT, true))
     private val _cardSway = MutableStateFlow(prefs.getBoolean(KEY_SWAY, true))
@@ -37,6 +38,9 @@ class Settings(private val prefs: SharedPreferences) {
     )
 
     val sound: StateFlow<Boolean> = _sound.asStateFlow()
+
+    /** SETTINGS > MUSIC: procedural casino lounge background music. On by default. */
+    val music: StateFlow<Boolean> = _music.asStateFlow()
     val haptics: StateFlow<Boolean> = _haptics.asStateFlow()
     val crt: StateFlow<Boolean> = _crt.asStateFlow()
     val cardSway: StateFlow<Boolean> = _cardSway.asStateFlow()
@@ -70,6 +74,7 @@ class Settings(private val prefs: SharedPreferences) {
     val highContrast: StateFlow<Boolean> = _highContrast.asStateFlow()
 
     fun setSound(on: Boolean) = put(KEY_SOUND, on, _sound)
+    fun setMusic(on: Boolean) = put(KEY_MUSIC, on, _music)
     fun setHaptics(on: Boolean) = put(KEY_HAPTICS, on, _haptics)
     fun setCrt(on: Boolean) = put(KEY_CRT, on, _crt)
     fun setCardSway(on: Boolean) = put(KEY_SWAY, on, _cardSway)
@@ -98,6 +103,7 @@ class Settings(private val prefs: SharedPreferences) {
 
     private companion object {
         const val KEY_SOUND = "sound"
+        const val KEY_MUSIC = "music"
         const val KEY_HAPTICS = "haptics"
         const val KEY_CRT = "crt"
         const val KEY_SWAY = "card_sway"

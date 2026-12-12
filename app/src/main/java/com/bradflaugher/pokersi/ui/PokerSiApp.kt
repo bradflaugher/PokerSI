@@ -44,6 +44,7 @@ import com.bradflaugher.pokersi.ui.pixel.formatChips
 import com.bradflaugher.pokersi.ui.pixel.PixelTheme
 import com.bradflaugher.pokersi.ui.pixel.PixelType
 import com.bradflaugher.pokersi.ui.pixel.rememberChiptuneSound
+import com.bradflaugher.pokersi.ui.pixel.rememberLoungeMusic
 import com.bradflaugher.pokersi.ui.screens.BodyText
 import com.bradflaugher.pokersi.ui.screens.ChoiceRow
 import com.bradflaugher.pokersi.ui.screens.ChooseTableScreen
@@ -91,6 +92,7 @@ private object NoHaptics : HapticFeedback {
 fun PokerSiApp(vm: PokerViewModel) {
     val s = vm.settings
     val sound by s.sound.collectAsStateWithLifecycle()
+    val music by s.music.collectAsStateWithLifecycle()
     val volume by s.volume.collectAsStateWithLifecycle()
     val largerText by s.largerText.collectAsStateWithLifecycle()
     val highContrast by s.highContrast.collectAsStateWithLifecycle()
@@ -100,11 +102,17 @@ fun PokerSiApp(vm: PokerViewModel) {
     val debug by s.debugConsole.collectAsStateWithLifecycle()
     val console by vm.console.collectAsStateWithLifecycle()
     val player = rememberChiptuneSound(sound, volume.gain)
+    var inForeground by remember { mutableStateOf(true) }
+    rememberLoungeMusic(music, volume.gain, playing = inForeground)
     val haptic = LocalHapticFeedback.current
-    // Bots (and their model) don't play on while nobody is looking.
+    // Bots (and their model) don't play on while nobody is looking, and music pauses too.
     LifecycleStartEffect(vm.controller) {
+        inForeground = true
         vm.controller.setPaused(PauseReason.Background, false)
-        onStopOrDispose { vm.controller.setPaused(PauseReason.Background, true) }
+        onStopOrDispose {
+            inForeground = false
+            vm.controller.setPaused(PauseReason.Background, true)
+        }
     }
     PixelTheme(
         palette = if (highContrast) PixelPalette.HighContrast else PixelPalette.Default,
@@ -250,6 +258,7 @@ private fun SettingsRoute(vm: PokerViewModel) {
     val s = vm.settings
     val ui = SettingsUi(
         sound = s.sound.collectAsStateWithLifecycle().value,
+        music = s.music.collectAsStateWithLifecycle().value,
         haptics = s.haptics.collectAsStateWithLifecycle().value,
         crt = s.crt.collectAsStateWithLifecycle().value,
         cardSway = s.cardSway.collectAsStateWithLifecycle().value,
@@ -270,6 +279,7 @@ private fun SettingsRoute(vm: PokerViewModel) {
         ui,
         SettingsCallbacks(
             onSound = s::setSound,
+            onMusic = s::setMusic,
             onHaptics = s::setHaptics,
             onCrt = s::setCrt,
             onCardSway = s::setCardSway,

@@ -28,6 +28,7 @@ class SettingsTest {
     fun defaults() {
         val s = Settings(prefs)
         assertTrue("sound on", s.sound.value)
+        assertTrue("music on", s.music.value)
         assertEquals("full volume, as before there was a choice", SoundVolume.HIGH, s.volume.value)
         assertTrue("exit asks first", s.confirmExit.value)
         assertFalse(s.largerText.value)
@@ -42,12 +43,14 @@ class SettingsTest {
     @Test
     fun choicesPersist() {
         Settings(prefs).apply {
+            setMusic(false)
             setVolume(SoundVolume.LOW)
             setConfirmExit(false)
             setLargerText(true)
             setHighContrast(true)
         }
         val again = Settings(prefs)
+        assertFalse(again.music.value)
         assertEquals(SoundVolume.LOW, again.volume.value)
         assertFalse(again.confirmExit.value)
         assertTrue(again.largerText.value)
