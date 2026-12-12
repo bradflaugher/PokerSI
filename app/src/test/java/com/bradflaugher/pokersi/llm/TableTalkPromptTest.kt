@@ -469,6 +469,23 @@ class TableTalkPromptTest {
     }
 
     @Test
+    fun stalePendingTalkFromEarlierHandFallsBackToFreshStandaloneBanter() = runBlocking {
+        val talk = TableTalk()
+        val backend = ScriptedBackend("""{"action": "check", "amount": 0}""", """{"say": "Fresh hand, fresh luck!"}""")
+        val agent = LlmAgent(backend, cowboy, houseBot, talk, alwaysTalks = true)
+        agent.decide(context)
+        // Later, in a new hand, someone else spoke before this seat was picked for idle banter.
+        talk.record("Miss Quill", "Shhh, new hand!")
+        val nextHand = context.copy(handNumber = context.handNumber + 1, history = listOf("Hand #${context.handNumber + 1}"))
+        val say = agent.talk(nextHand)
+        assertEquals("Fresh hand, fresh luck!", say)
+        val talkPrompt = backend.prompts[1]
+        assertEquals("used standalone banter instead of stale multi-turn cache", listOf("system", "user"), talkPrompt.map { it.role })
+        assertTrue("sees latest table talk", talkPrompt[1].content.contains("Miss Quill: \"Shhh, new hand!\""))
+        assertTrue("uses the new hand number", talkPrompt[1].content.contains("Hand #${nextHand.handNumber}"))
+    }
+
+    @Test
     fun aDecisionSalvagedBeforeTimeoutIsKept() = runBlocking {
         val lateTimeout = object : LlmBackend {
             override val isReady = true

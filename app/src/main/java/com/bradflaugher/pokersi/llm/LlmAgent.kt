@@ -159,19 +159,26 @@ class LlmAgent(
     override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? {
         val pending = synchronized(pendingLock) { pendingTalk.also { pendingTalk = null } }
         if (!engine.isReady || !talks()) return null
-        if (pending != null) {
-            val talkMessages = pending.decisionMessages +
-                ChatMessage.assistant(pending.decisionRaw) +
-                ChatMessage.user(PokerPrompt.talkFollowUp(persona, pending.plan))
+        val freshPending = pending?.takeIf { p ->
+            context == null || (
+                p.context.handNumber == context.handNumber &&
+                    p.context.street == context.street &&
+                    context.history.size <= p.context.history.size + 1
+                )
+        }
+        if (freshPending != null) {
+            val talkMessages = freshPending.decisionMessages +
+                ChatMessage.assistant(freshPending.decisionRaw) +
+                ChatMessage.user(PokerPrompt.talkFollowUp(persona, freshPending.plan))
             val (rawSay, _) = generateTalk(
                 talkMessages = talkMessages,
                 logBody = "[user]\n${talkMessages.last().content.trimEnd()}",
-                plan = pending.plan,
-                avoid = pending.avoid,
-                decisionLabel = describe(pending.decision),
+                plan = freshPending.plan,
+                avoid = freshPending.avoid,
+                decisionLabel = describe(freshPending.decision),
                 onChatter = onChatter,
             )
-            return fresh(rawSay, pending.decision, pending.context, pending.avoid)?.also(onChatter)
+            return fresh(rawSay, freshPending.decision, freshPending.context, freshPending.avoid)?.also(onChatter)
         }
         if (context == null) return null
         val plan = TalkPlan.make(context, persona, talk, random, lastHintKind, alwaysSpeak = true)
