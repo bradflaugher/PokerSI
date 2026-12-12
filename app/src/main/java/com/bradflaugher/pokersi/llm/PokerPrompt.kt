@@ -181,6 +181,29 @@ object PokerPrompt {
         append("Now add your table talk (\"say\") as ${voiceShort(persona)}: ${plan.hint} One short, funny sentence under 12 words, JSON only: {\"say\": \"...\"}. Keep your cards secret.")
     }
 
+    /**
+     * Compact standalone banter prompt when a character chimes in during idle
+     * time without having just decided (e.g. the human is first to act, or a
+     * second opponent answers the first). Reuses [system] so the KV cache stays
+     * warm if this opponent decides next, while omitting hole cards so the
+     * model cannot leak its hand.
+     */
+    fun standaloneTalk(context: DecisionContext, persona: Persona, plan: TalkPlan): List<ChatMessage> {
+        val user = buildString {
+            appendLine("Hand #${context.handNumber}, ${context.street}. Pot: ${context.pot}.")
+            if (context.board.isNotEmpty()) appendLine("Board: ${context.board.joinToString(" ")}.")
+            if (plan.others.isNotEmpty()) {
+                appendLine("Table talk:")
+                for (line in plan.others) appendLine("- ${line.speaker}: \"${line.text}\"")
+            }
+            if (plan.mine.isNotEmpty()) {
+                appendLine("You already said ${plan.mine.joinToString(", ") { "\"$it\"" }}. Don't repeat yourself.")
+            }
+            append("Say something as ${voiceShort(persona)}: ${plan.hint} One short, funny sentence under 12 words, JSON only: {\"say\": \"...\"}. Keep your cards secret.")
+        }
+        return listOf(ChatMessage.system(system(persona, context.legal.discard != null)), ChatMessage.user(user))
+    }
+
     /** "an old-west cowboy" from "an old-west cowboy: says howdy...". */
     private fun voiceShort(persona: Persona): String = persona.voice.substringBefore(':').substringBefore(" who ").trim()
 

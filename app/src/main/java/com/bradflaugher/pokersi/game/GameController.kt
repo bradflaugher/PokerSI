@@ -802,7 +802,7 @@ class GameController(
             winnable = winnablePot(h),
         )
         publish()
-        startIdleTalk(h)
+        startIdleTalk(h, allowFollowUp = true)
         val decision = deferred.await()
         cancelIdleTalk()
         humanTurn = null
@@ -880,67 +880,96 @@ class GameController(
     }
 
     /**
-     * Runs the most recent bot's optional LLM table talk while the engine is
-     * idle (while the human is deciding or between hands), so table talk never
-     * delays a bot's move. Preempted immediately by [cancelIdleTalk] when the
-     * next decision is needed.
+     * Runs optional LLM table talk while the engine is idle (while the human
+     * is deciding or between hands), so table talk never delays a bot's move.
+     * Prefers the most recent bot who just acted (reusing its hot KV cache),
+     * and falls back to any seated opponent when the human is first to act.
+     * While the human keeps thinking ([allowFollowUp]), a second opponent can
+     * chime in after a short beat. Preempted immediately by [cancelIdleTalk]
+     * when the next decision is needed.
      */
-    private fun startIdleTalk(currentHand: Hand) {
+    private fun startIdleTalk(currentHand: Hand, allowFollowUp: Boolean = false) {
         if (!tableTalk.value || autopilot != null || outOfIt(currentHand)) {
             pendingBotTalk = null
             return
         }
-        val pending = pendingBotTalk ?: return
+        val pending = pendingBotTalk?.takeIf { it.hand === currentHand }
         pendingBotTalk = null
-        if (pending.hand !== currentHand) return
+        val first = pending ?: pickIdleSpeaker(currentHand, excludeSeat = null) ?: return
         cancelIdleTalk()
         val id = ++talkId
-        val seat = pending.seat
-        val ctx = pending.ctx
-        val agent = agents.getOrNull(seat) ?: return
+        talkJob = scope.launch {
+            val spoke = runOneIdleTalk(id, currentHand, first)
+            if (allowFollowUp && spoke && pacing.chatterHoldMs > 0 && id == talkId && hand === currentHand && humanTurn != null && tableTalk.value) {
+                pause(FOLLOW_UP_DELAY_MS)
+                if (id == talkId && hand === currentHand && humanTurn != null && tableTalk.value) {
+                    val second = pickIdleSpeaker(currentHand, excludeSeat = first.seat)
+                    if (second != null) runOneIdleTalk(id, currentHand, second)
+                }
+            }
+            if (id == talkId) talkJob = null
+        }
+    }
+
+    /** Picks a seated opponent for idle banter (preferring live seats that didn't speak most recently). */
+    private fun pickIdleSpeaker(currentHand: Hand, excludeSeat: Int?): PendingBotTalk? {
+        val snap = currentHand.snapshot(0).seats
+        val lastSpeaker = talk.recent(1).lastOrNull()?.speaker
+        val candidates = snap.filter { it.seat != 0 && !it.sittingOut && it.seat != excludeSeat && it.seat in agents.indices }
+        val pool = candidates.filter { !it.folded }.ifEmpty { candidates }
+        if (pool.isEmpty()) return null
+        val pick = pool.firstOrNull { it.name != lastSpeaker } ?: pool.first()
+        return PendingBotTalk(pick.seat, currentHand, currentHand.context(pick.seat))
+    }
+
+    /** Runs one background [PlayerAgent.talk] call and publishes its result; returns true if a line was spoken. */
+    private suspend fun runOneIdleTalk(id: Int, currentHand: Hand, speaker: PendingBotTalk): Boolean {
+        val seat = speaker.seat
+        val ctx = speaker.ctx
+        val agent = agents.getOrNull(seat) ?: return false
         val blur = blurFor(currentHand, seat, ctx)
         val blurStreaming = blurFor(currentHand, seat, ctx, streaming = true)
-        talkJob = scope.launch {
-            var lastStreamed: String? = null
-            val onChatter: (String) -> Unit = { text ->
-                if (tableTalk.value) {
-                    scope.launch {
-                        if (id == talkId && hand === currentHand) {
-                            val tidy = tidySay(blurStreaming(text)) ?: return@launch
-                            lastStreamed = tidy
-                            streamingSeat = seat
-                            setChatter(seat, tidy, expires = false)
-                            publish()
-                        }
+        var lastStreamed: String? = null
+        val onChatter: (String) -> Unit = { text ->
+            if (tableTalk.value) {
+                scope.launch {
+                    if (id == talkId && hand === currentHand) {
+                        val tidy = tidySay(blurStreaming(text)) ?: return@launch
+                        lastStreamed = tidy
+                        streamingSeat = seat
+                        setChatter(seat, tidy, expires = false)
+                        publish()
                     }
                 }
             }
-            val raw = try {
-                withContext(compute) { agent.talk(onChatter) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-            if (id != talkId || hand !== currentHand) return@launch
-            talkJob = null
-            if (streamingSeat == seat) streamingSeat = null
-            val say = raw?.takeIf { tableTalk.value }?.let(blur)?.let(::tidySay)
-            if (say != null) {
-                val name = ctx.seats.firstOrNull { it.seat == seat }?.name ?: "Seat $seat"
-                if (HandBlur.blurred(say)) {
-                    AiLog.add(AiLogKind.TABLE, name, { "hand blur: \"$say\"" }) { "said: \"$raw\"" }
-                }
-                setChatter(seat, say)
-                talk.record(name, say, raw.let(HandBlur::clean).let(::tidySay) ?: say)
-                currentHand.recordChat(seat, say)
-                flushHandLog(currentHand)
-            } else if (lastStreamed != null && chatter[seat] == lastStreamed) {
-                // A line that streamed and was then dropped (a repeat) must not linger.
-                removeChatter(seat)
-            }
-            publish()
         }
+        val raw = try {
+            withContext(compute) { agent.talk(ctx, onChatter) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (id != talkId || hand !== currentHand) return false
+        if (streamingSeat == seat) streamingSeat = null
+        val say = raw?.takeIf { tableTalk.value }?.let(blur)?.let(::tidySay)
+        if (say != null) {
+            val name = ctx.seats.firstOrNull { it.seat == seat }?.name ?: "Seat $seat"
+            if (HandBlur.blurred(say)) {
+                AiLog.add(AiLogKind.TABLE, name, { "hand blur: \"$say\"" }) { "said: \"$raw\"" }
+            }
+            setChatter(seat, say)
+            talk.record(name, say, raw.let(HandBlur::clean).let(::tidySay) ?: say)
+            currentHand.recordChat(seat, say)
+            flushHandLog(currentHand)
+            publish()
+            return true
+        } else if (lastStreamed != null && chatter[seat] == lastStreamed) {
+            // A line that streamed and was then dropped (a repeat) must not linger.
+            removeChatter(seat)
+        }
+        publish()
+        return false
     }
 
     /** Cancels any background table talk in flight and lets partial streamed text fade cleanly. */
@@ -1101,6 +1130,9 @@ class GameController(
 
         /** Longest speech bubble, whatever an agent says. */
         const val SAY_MAX = 120
+
+        /** Beat before a second opponent chimes in while the human is still thinking (at NORMAL speed). */
+        private const val FOLLOW_UP_DELAY_MS = 2_200L
 
         /** A speech line trimmed to one bubble, or null when there is nothing to say. */
         fun tidySay(text: String): String? {

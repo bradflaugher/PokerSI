@@ -34,8 +34,8 @@ class LlmBrains(private val engine: LlamaEngine, scope: CoroutineScope) : Oppone
             override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply =
                 if (engine.isReady) llm.decide(context, onChatter) else fallback.decide(context, onChatter)
 
-            override suspend fun talk(onChatter: (String) -> Unit): String? =
-                if (engine.isReady) llm.talk(onChatter) else null
+            override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? =
+                if (engine.isReady) llm.talk(context, onChatter) else null
         }
     }
 

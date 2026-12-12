@@ -209,7 +209,7 @@ class TableTalkPromptTest {
         assertEquals(Decision.Check, reply.decision)
         assertEquals("decide never waits for table talk", null, reply.say)
         assertEquals("only the decision call ran", 1, backend.prompts.size)
-        val say = agent.talk { bubble += it }
+        val say = agent.talk(onChatter = { bubble += it })
         assertTrue("streamed: $bubble", bubble.none { "saddle" in it.lowercase() })
         // Swapped for a fresh House Bot line for the decision, or silence.
         assertTrue(say == null || say in BotLines.lines.getValue(com.bradflaugher.pokersi.engine.TalkMoment.CHECK))
@@ -233,7 +233,7 @@ class TableTalkPromptTest {
         val bubble = mutableListOf<String>()
         val agent = LlmAgent(backend, cowboy, houseBot, TableTalk(), alwaysTalks = true)
         agent.decide(context)
-        val say = agent.talk { bubble += it }
+        val say = agent.talk(onChatter = { bubble += it })
         assertEquals("Howdy, Miss Quill, my", say)
         assertTrue("streamed: $bubble", bubble.none { it.endsWith("fri") })
         // Punctuation ends a word, so a cut-off line ending in it is kept whole.
@@ -284,7 +284,7 @@ class TableTalkPromptTest {
         assertEquals(Decision.Check, reply.decision)
         assertEquals(null, reply.say)
         assertTrue("nothing streamed during decide", bubble.isEmpty())
-        val say = agent.talk { bubble += it }
+        val say = agent.talk(onChatter = { bubble += it })
         assertEquals("Howdy, Miss Quill, my horse says hush.", say)
         assertTrue("it streamed", bubble.size > 2)
         // The agent doesn't record; the table does once the line is said.
@@ -374,7 +374,7 @@ class TableTalkPromptTest {
         val reply = agent.decide(context) { bubble += it }
         assertFalse("House Bot must not override a completed decision", fallbackCalled)
         assertEquals(Decision.RaiseTo(120), reply.decision)
-        val say = agent.talk { bubble += it }
+        val say = agent.talk(onChatter = { bubble += it })
         // Up to its last whole word: the stream died, so "hush" may have been cut off.
         val kept = line.substringBeforeLast(' ')
         assertEquals("the model's line is kept", kept, say)
@@ -438,6 +438,53 @@ class TableTalkPromptTest {
         val reply = agent.decide(context)
         assertEquals(Decision.Check, reply.decision)
         assertTrue("stopped as soon as the fixed action word closed", stoppedEarly)
+    }
+
+    @Test
+    fun standaloneTalkGeneratesBanterWithoutDecisionOrHoleCards() = runBlocking {
+        val backend = ScriptedBackend("""{"say": "My horse smells a bluff brewing!"}""")
+        val agent = LlmAgent(backend, cowboy, houseBot, TableTalk())
+        val bubble = mutableListOf<String>()
+        val say = agent.talk(context) { bubble += it }
+        assertEquals("My horse smells a bluff brewing!", say)
+        assertTrue("streamed standalone banter", bubble.isNotEmpty())
+        assertEquals(1, backend.prompts.size)
+        // Reuses the exact same system prompt as decisions for KV-cache prefix reuse.
+        assertEquals(PokerPrompt.build(context, cowboy)[0], backend.prompts[0][0])
+        val joined = backend.prompts[0].joinToString("\n") { it.content }
+        for (card in context.holeCards) {
+            assertFalse("standalone banter prompt must never expose hole card $card", joined.contains(card.toString()))
+        }
+    }
+
+    @Test
+    fun idleTalkStillRunsAfterAQuietDecisionWhenTableTalkIsOn() = runBlocking {
+        val backend = ScriptedBackend("""{"action": "check", "amount": 0}""", """{"say": "Yeehaw, your turn!"}""")
+        val alwaysHigh = object : Random() {
+            override fun nextBits(bitCount: Int) = (1 shl bitCount) - 1
+        }
+        val agent = LlmAgent(backend, cowboy, houseBot, TableTalk(), random = alwaysHigh, talks = { true })
+        val reply = agent.decide(context)
+        assertEquals(Decision.Check, reply.decision)
+        assertEquals(null, reply.say)
+        assertEquals("Yeehaw, your turn!", agent.talk())
+    }
+
+    @Test
+    fun stalePendingTalkFromEarlierHandFallsBackToFreshStandaloneBanter() = runBlocking {
+        val talk = TableTalk()
+        val backend = ScriptedBackend("""{"action": "check", "amount": 0}""", """{"say": "Fresh hand, fresh luck!"}""")
+        val agent = LlmAgent(backend, cowboy, houseBot, talk, alwaysTalks = true)
+        agent.decide(context)
+        // Later, in a new hand, someone else spoke before this seat was picked for idle banter.
+        talk.record("Miss Quill", "Shhh, new hand!")
+        val nextHand = context.copy(handNumber = context.handNumber + 1, history = listOf("Hand #${context.handNumber + 1}"))
+        val say = agent.talk(nextHand)
+        assertEquals("Fresh hand, fresh luck!", say)
+        val talkPrompt = backend.prompts[1]
+        assertEquals("used standalone banter instead of stale multi-turn cache", listOf("system", "user"), talkPrompt.map { it.role })
+        assertTrue("sees latest table talk", talkPrompt[1].content.contains("Miss Quill: \"Shhh, new hand!\""))
+        assertTrue("uses the new hand number", talkPrompt[1].content.contains("Hand #${nextHand.handNumber}"))
     }
 
     @Test
