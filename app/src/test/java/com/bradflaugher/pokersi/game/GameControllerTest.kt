@@ -829,7 +829,7 @@ class GameControllerTest {
             override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply =
                 AgentReply(if (context.legal.canCheck) Decision.Check else Decision.Call, null)
 
-            override suspend fun talk(onChatter: (String) -> Unit): String? {
+            override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? {
                 talkStarted = true
                 onChatter("Nice chips")
                 return talkGate.await()
@@ -862,7 +862,7 @@ class GameControllerTest {
             override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply =
                 AgentReply(if (context.legal.canCheck) Decision.Check else Decision.Call, null)
 
-            override suspend fun talk(onChatter: (String) -> Unit): String? {
+            override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? {
                 talkStarted = true
                 try {
                     awaitCancellation()
@@ -899,7 +899,7 @@ class GameControllerTest {
                     return AgentReply(if (context.legal.canCheck) Decision.Check else Decision.Call, null)
                 }
 
-                override suspend fun talk(onChatter: (String) -> Unit): String? {
+                override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? {
                     talkSeats += seat
                     return "Hello from seat $seat"
                 }
@@ -911,6 +911,72 @@ class GameControllerTest {
         // In every hand with 3 bots, bots act more times than idle talk runs (never between two bots).
         assertTrue("many bot decisions ran: ${decideSeats.size}", decideSeats.size >= 4)
         assertTrue("talk ran only on idle windows (${talkSeats.size} < ${decideSeats.size})", talkSeats.size < decideSeats.size)
+        c.stop()
+    }
+
+    @Test
+    fun idleTableTalkFiresEvenWhenHumanActsFirstInHand() = runTest {
+        var botDecisions = 0
+        val talkSeats = mutableListOf<Int>()
+        val c = controller(brains = brainsOf { seat, _ ->
+            object : PlayerAgent {
+                override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply {
+                    botDecisions++
+                    return AgentReply(if (context.legal.canCheck) Decision.Check else Decision.Call, null)
+                }
+
+                override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? {
+                    talkSeats += seat
+                    return "Waiting on you!"
+                }
+            }
+        })
+        // Heads-up: seat 0 (button/SB) acts FIRST pre-flop before any bot has decided.
+        c.startQuick(config(opponents = 1, seed = 7L))
+        runCurrent()
+        assertNotNull("human is first to act", c.table.value.humanTurn)
+        assertEquals("no bot has decided yet", 0, botDecisions)
+        assertEquals("opponent still talked while human thinks", listOf(1), talkSeats)
+        assertEquals("Waiting on you!", c.table.value.opponents.first().chatter)
+        c.stop()
+    }
+
+    @Test
+    fun secondOpponentChimesInWhileHumanKeepsThinking() = runTest {
+        val talkSeats = mutableListOf<Int>()
+        val c = controller(
+            pacing = Pacing(dealMs = 0, streetMs = 0, actionMs = 0, thinkMinMs = 0, runOutMs = 0, chatterHoldMs = 4_000),
+            brains = brainsOf { seat, _ ->
+                object : PlayerAgent {
+                    override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply =
+                        AgentReply(if (context.legal.canCheck) Decision.Check else Decision.Call, null)
+
+                    override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? {
+                        talkSeats += seat
+                        return "Line from seat $seat"
+                    }
+                }
+            },
+        )
+        c.startQuick(config(opponents = 2, seed = 7L))
+        runCurrent()
+        // Wait for the human's turn (past any initial greeting if any).
+        var guard = 0
+        while (c.table.value.humanTurn == null && guard++ < 50) {
+            advanceTimeBy(100)
+            runCurrent()
+        }
+        assertNotNull("human turn active", c.table.value.humanTurn)
+        assertEquals("first opponent spoke right away", 1, talkSeats.size)
+        // Human keeps thinking past the 2.2 s follow-up beat: a second distinct opponent chimes in.
+        advanceTimeBy(2_500)
+        runCurrent()
+        assertEquals("second opponent chimed in", 2, talkSeats.size)
+        assertNotEquals("two different speakers", talkSeats[0], talkSeats[1])
+        // No third speaker spam even if human thinks much longer.
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals("capped at two speakers per human turn", 2, talkSeats.size)
         c.stop()
     }
 }

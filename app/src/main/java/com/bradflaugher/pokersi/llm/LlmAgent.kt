@@ -137,51 +137,75 @@ class LlmAgent(
         val decision = decisionReply.decision
             ?: return fallBack(context, onChatter, null, "unusable reply: $decisionRaw", start, avoid, quiet = !plan.speak)
 
-        if (plan.speak) {
+        if (talks()) {
             synchronized(pendingLock) {
-                pendingTalk = PendingTalk(decisionMessages, decisionRaw, plan, context, decision, avoid)
+                pendingTalk = PendingTalk(decisionMessages, decisionRaw, plan.copy(speak = true), context, decision, avoid)
             }
         }
 
         AiLog.add(AiLogKind.DECISION, who, {
             val coerced = if (decisionReply.parsed != null && decisionReply.parsed != decision) " (model said ${describe(decisionReply.parsed)})" else ""
             "${describe(decision)}$coerced · ${timing(start, firstTokenAt, decisionEnd, tokens)}"
-        }) { if (plan.speak) "say: (deferred until idle)" else "say: (quiet)" }
+        }) { if (talks()) "say: (idle)" else "say: (quiet)" }
         return AgentReply(decision, null)
     }
 
     /**
-     * Generates optional table talk for the most recent decision as a short
-     * follow-up turn, reusing the decision's KV cache. Runs only when called
-     * during idle time and stops cleanly when cancelled.
+     * Generates optional table talk while the engine is idle. Reuses the most
+     * recent decision's KV cache when available; otherwise, if [context] is
+     * provided, runs a compact standalone banter prompt so opponents can still
+     * chime in when the human is first to act or answering another speaker.
      */
-    override suspend fun talk(onChatter: (String) -> Unit): String? {
-        val pending = synchronized(pendingLock) { pendingTalk.also { pendingTalk = null } } ?: return null
+    override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? {
+        val pending = synchronized(pendingLock) { pendingTalk.also { pendingTalk = null } }
         if (!engine.isReady || !talks()) return null
-        val (rawSay, _) = generateTalk(pending, onChatter)
-        return fresh(rawSay, pending.decision, pending.context, pending.avoid)?.also(onChatter)
+        if (pending != null) {
+            val talkMessages = pending.decisionMessages +
+                ChatMessage.assistant(pending.decisionRaw) +
+                ChatMessage.user(PokerPrompt.talkFollowUp(persona, pending.plan))
+            val (rawSay, _) = generateTalk(
+                talkMessages = talkMessages,
+                logBody = "[user]\n${talkMessages.last().content.trimEnd()}",
+                plan = pending.plan,
+                avoid = pending.avoid,
+                decisionLabel = describe(pending.decision),
+                onChatter = onChatter,
+            )
+            return fresh(rawSay, pending.decision, pending.context, pending.avoid)?.also(onChatter)
+        }
+        if (context == null) return null
+        val plan = TalkPlan.make(context, persona, talk, random, lastHintKind, alwaysSpeak = true)
+        lastHintKind = plan.kind
+        val avoid = if (plan.catchphraseOk || persona.catchphrase.isBlank()) emptyList() else listOf(persona.catchphrase)
+        val talkMessages = PokerPrompt.standaloneTalk(context, persona, plan)
+        val (rawSay, _) = generateTalk(
+            talkMessages = talkMessages,
+            logBody = talkMessages.joinToString("\n\n") { "[${it.role}]\n${it.content.trimEnd()}" },
+            plan = plan,
+            avoid = avoid,
+            decisionLabel = "idle banter",
+            onChatter = onChatter,
+        )
+        return fresh(rawSay, Decision.Check, context, avoid)?.also(onChatter)
     }
 
     /**
-     * Generates optional table talk as a short follow-up turn. Returns the raw
-     * line (or whatever whole words streamed before a timeout/failure) and a
-     * timing summary for the debug console.
+     * Generates optional table talk. Returns the raw line (or whatever whole
+     * words streamed before a timeout/failure) and a timing summary for the
+     * debug console.
      */
     private suspend fun generateTalk(
-        pending: PendingTalk,
+        talkMessages: List<ChatMessage>,
+        logBody: String,
+        plan: TalkPlan,
+        avoid: List<String>,
+        decisionLabel: String,
         onChatter: (String) -> Unit,
     ): Pair<String?, String> {
         val talkStart = now()
-        val plan = pending.plan
-        val avoid = pending.avoid
-        val talkMessages = pending.decisionMessages +
-            ChatMessage.assistant(pending.decisionRaw) +
-            ChatMessage.user(PokerPrompt.talkFollowUp(persona, plan))
         val talkGrammar = PokerGrammar.talk()
         val talkTimeout = minOf(timeoutMs, talkTimeoutMs)
-        AiLog.add(AiLogKind.PROMPT, who, { "table talk: ${plan.hint}" }) {
-            "[user]\n${talkMessages.last().content.trimEnd()}"
-        }
+        AiLog.add(AiLogKind.PROMPT, who, { "table talk: ${plan.hint}" }) { logBody }
         AiLog.add(AiLogKind.GRAMMAR, who, { "talk grammar (${talkGrammar.lines().size} rules)" }) { talkGrammar }
         val talkReplyId = AiLog.add(AiLogKind.REPLY, who, { "streaming…" })
 
@@ -227,7 +251,7 @@ class LlmAgent(
         } catch (e: Exception) {
             val elapsed = now() - talkStart
             AiLog.update(talkReplyId, title = "failed")
-            AiLog.add(AiLogKind.ERROR, who, { "table talk failed — keeping ${describe(pending.decision)}" }) {
+            AiLog.add(AiLogKind.ERROR, who, { "table talk failed — keeping $decisionLabel" }) {
                 "after $elapsed ms\n${e.message}"
             }
             return shown to "${elapsed} ms (failed)"

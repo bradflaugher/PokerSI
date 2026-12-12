@@ -118,10 +118,13 @@ interface PlayerAgent {
     suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit = {}): AgentReply
 
     /**
-     * Optional asynchronous table talk for the seat's most recent decision,
-     * run only while the table is idle (e.g. while the human thinks) so
-     * chatter never delays a decision. Returns the finished line, or null
-     * when the seat has nothing to say. Must stop promptly when cancelled.
+     * Optional asynchronous table talk for the seat, run only while the table
+     * is idle (e.g. while the human thinks or between hands) so chatter never
+     * delays a decision. When the seat just decided, it can reuse that turn's
+     * context/cache; otherwise [context] lets it chime in on its own (e.g. when
+     * the human is first to act or another opponent just spoke). Returns the
+     * finished line, or null when the seat has nothing to say. Must stop
+     * promptly when cancelled.
      */
-    suspend fun talk(onChatter: (String) -> Unit = {}): String? = null
+    suspend fun talk(context: DecisionContext? = null, onChatter: (String) -> Unit = {}): String? = null
 }
