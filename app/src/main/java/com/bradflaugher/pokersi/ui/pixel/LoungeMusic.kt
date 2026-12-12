@@ -8,6 +8,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import com.bradflaugher.pokersi.game.MusicTrack
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.max
@@ -27,18 +29,20 @@ class LoungeMusic(
     @Volatile private var enabled: Boolean = true,
     @Volatile private var volume: Float = 1f,
     @Volatile private var playing: Boolean = true,
+    @Volatile private var track: MusicTrack = MusicTrack.LOUNGE,
 ) : AutoCloseable {
-    @Volatile private var loop: ShortArray? = null
+    private val cache = ConcurrentHashMap<MusicTrack, ShortArray>()
     @Volatile private var thread: Thread? = null
     @Volatile private var closed = false
     @Volatile private var broken = false
     @Volatile private var cursor = 0
 
     @Synchronized
-    fun update(enabled: Boolean, volume: Float, playing: Boolean) {
+    fun update(enabled: Boolean, volume: Float, playing: Boolean, track: MusicTrack = this.track) {
         this.enabled = enabled
         this.volume = volume
         this.playing = playing
+        this.track = track
         if (enabled && playing && !closed && !broken) {
             ensureThread()
         }
@@ -65,19 +69,27 @@ class LoungeMusic(
     }
 
     private fun runLoop() {
-        var track: AudioTrack? = null
+        var audioTrack: AudioTrack? = null
         try {
-            val pcm = loop ?: LoungeSynth.renderLoop().also { loop = it }
+            var currentTrack = track
+            var pcm = cache.getOrPut(currentTrack) { LoungeSynth.renderLoop(currentTrack) }
             if (pcm.isEmpty() || closed || !enabled || !playing) return
             val chunk = ShortArray(CHUNK)
             var fade = 0f
-            track = newTrack().also { it.play() }
+            audioTrack = newTrack().also { it.play() }
             while (!closed) {
                 val active = enabled && playing
                 if (!active && fade <= 0.001f) break
+                val wantedTrack = track
+                if (wantedTrack != currentTrack) {
+                    currentTrack = wantedTrack
+                    pcm = cache.getOrPut(currentTrack) { LoungeSynth.renderLoop(currentTrack) }
+                    cursor = 0
+                    fade = 0f
+                }
                 val targetGain = if (active) volume.coerceIn(0f, 1f) else 0f
                 val step = if (active) FADE_STEP else -FADE_STEP
-                var pos = cursor
+                var pos = cursor % pcm.size
                 for (i in 0 until CHUNK) {
                     fade = (fade + step).coerceIn(0f, 1f)
                     val g = fade * targetGain
@@ -86,7 +98,7 @@ class LoungeMusic(
                     if (pos >= pcm.size) pos = 0
                 }
                 cursor = pos
-                val written = track.write(chunk, 0, CHUNK)
+                val written = audioTrack.write(chunk, 0, CHUNK)
                 if (written < 0) {
                     fail(IllegalStateException("AudioTrack.write returned $written"))
                     break
@@ -96,7 +108,7 @@ class LoungeMusic(
         } catch (t: Throwable) {
             fail(t)
         } finally {
-            try { track?.stop(); track?.release() } catch (_: Throwable) { }
+            try { audioTrack?.stop(); audioTrack?.release() } catch (_: Throwable) { }
             synchronized(this) {
                 if (thread === Thread.currentThread()) {
                     thread = null
@@ -137,10 +149,10 @@ class LoungeMusic(
 
 /** Remembers a [LoungeMusic] player for the app, releasing it on dispose. */
 @Composable
-fun rememberLoungeMusic(enabled: Boolean, volume: Float, playing: Boolean) {
-    val music = remember { LoungeMusic(enabled, volume, playing) }
-    LaunchedEffect(enabled, volume, playing) {
-        music.update(enabled, volume, playing)
+fun rememberLoungeMusic(enabled: Boolean, volume: Float, playing: Boolean, track: MusicTrack = MusicTrack.LOUNGE) {
+    val music = remember { LoungeMusic(enabled, volume, playing, track) }
+    LaunchedEffect(enabled, volume, playing, track) {
+        music.update(enabled, volume, playing, track)
     }
     DisposableEffect(music) {
         onDispose { music.close() }
@@ -253,7 +265,12 @@ object LoungeSynth {
         Note(15, 2.64, 1.0, 64), // E4
     )
 
-    fun renderLoop(): ShortArray {
+    fun renderLoop(track: MusicTrack = MusicTrack.LOUNGE): ShortArray = when (track) {
+        MusicTrack.LOUNGE -> renderLounge()
+        MusicTrack.TECHNO -> renderTechno()
+    }
+
+    private fun renderLounge(): ShortArray {
         val buf = FloatArray(LOOP_SAMPLES)
 
         for (bar in 0 until BARS) {
@@ -293,6 +310,217 @@ object LoungeSynth {
         return ShortArray(LOOP_SAMPLES) { i ->
             val s = buf[i].coerceIn(-1f, 1f)
             (s * 32767f * 0.34f).toInt().toShort()
+        }
+    }
+
+    /**
+     * Upbeat AI-arcade chiptune techno loop: 16 bars at 122 BPM (~31.5 s) in
+     * A minor with a four-on-the-floor synth kick, crisp 16th hi-hats, pumping
+     * octave synth bass, sparkling 16th-note arpeggios, and a playful arcade lead.
+     */
+    private fun renderTechno(): ShortArray {
+        val bpm = 122.0
+        val beat = (RATE * 60.0 / bpm).toInt()
+        val sixteenth = beat / 4
+        val bar = beat * 4
+        val total = bar * BARS
+        val buf = FloatArray(total)
+
+        // 16-bar upbeat cyber-arcade progression in A minor:
+        //   A:  Am | F  | G  | Em | Am | F  | Dm | E7
+        //   B:  Am | C  | G  | Dm | F  | G  | Am | E7
+        val roots = intArrayOf(
+            45, 41, 43, 40, 45, 41, 38, 40,
+            45, 48, 43, 38, 41, 43, 45, 40,
+        )
+        val arpChords: List<IntArray> = listOf(
+            intArrayOf(57, 60, 64, 69), // Am
+            intArrayOf(53, 57, 60, 65), // F
+            intArrayOf(55, 59, 62, 67), // G
+            intArrayOf(52, 55, 59, 64), // Em
+            intArrayOf(57, 60, 64, 69), // Am
+            intArrayOf(53, 57, 60, 65), // F
+            intArrayOf(50, 53, 57, 62), // Dm
+            intArrayOf(52, 56, 59, 64), // E7
+
+            intArrayOf(57, 60, 64, 69), // Am
+            intArrayOf(60, 64, 67, 72), // C
+            intArrayOf(55, 59, 62, 67), // G
+            intArrayOf(50, 53, 57, 62), // Dm
+            intArrayOf(53, 57, 60, 65), // F
+            intArrayOf(55, 59, 62, 67), // G
+            intArrayOf(57, 60, 64, 69), // Am
+            intArrayOf(52, 56, 59, 64), // E7
+        )
+
+        for (b in 0 until BARS) {
+            val barStart = b * bar
+            val root = roots[b]
+            val chord = arpChords[b]
+
+            // 1. Four-on-the-floor synth kick + crisp offbeat hi-hats + snare/clap on 2 & 4.
+            for (q in 0 until 4) {
+                val qStart = barStart + q * beat
+                kick(buf, total, qStart, ms(110), vol = 0.28f)
+                if (q == 1 || q == 3) {
+                    clap(buf, total, qStart, ms(65), vol = 0.09f, seed = b * 19 + q)
+                }
+                // Crisp 16th-note hi-hats with accent on the offbeat 8th.
+                for (s in 0 until 4) {
+                    if (s == 0) continue
+                    val vol = if (s == 2) 0.055f else 0.025f
+                    hihat(buf, total, qStart + s * sixteenth, ms(if (s == 2) 40 else 22), vol, seed = b * 41 + q * 7 + s)
+                }
+            }
+
+            // 2. Pumping octave synth bass (classic offbeat techno bounce).
+            for (step in 0 until 8) {
+                val sStart = barStart + step * (beat / 2)
+                val pitch = if (step % 2 == 0) root else root + 12
+                val vol = if (step % 2 == 1) 0.19f else 0.13f
+                acidBass(buf, total, sStart, (beat * 0.44).toInt(), midi(pitch), vol)
+            }
+
+            // 3. Sparkling 16th-note chiptune arpeggio.
+            val arpOrder = intArrayOf(0, 1, 2, 3, 2, 1, 2, 3, 0, 2, 1, 3, 2, 3, 2, 1)
+            for (s in 0 until 16) {
+                val n = chord[arpOrder[s]]
+                val vol = if (s % 4 == 0) 0.07f else 0.048f
+                arpPulse(buf, total, barStart + s * sixteenth, (sixteenth * 0.85).toInt(), midi(n), vol)
+            }
+        }
+
+        // 4. Playful cyber-arcade synth lead hook (section A + lifted section B).
+        val lead: List<Note> = listOf(
+            // Section A (bars 0..7)
+            Note(0, 0.0, 0.75, 69), Note(0, 1.0, 0.5, 72), Note(0, 1.5, 1.0, 76), Note(0, 3.0, 0.75, 72),
+            Note(1, 0.0, 0.75, 74), Note(1, 1.0, 0.5, 72), Note(1, 1.5, 1.5, 69),
+            Note(2, 0.0, 0.75, 71), Note(2, 1.0, 0.5, 74), Note(2, 1.5, 1.0, 79), Note(2, 3.0, 0.75, 76),
+            Note(3, 0.0, 1.5, 74), Note(3, 2.0, 1.25, 71),
+            Note(4, 0.0, 0.75, 69), Note(4, 1.0, 0.5, 72), Note(4, 1.5, 1.0, 76), Note(4, 3.0, 0.75, 79),
+            Note(5, 0.0, 1.5, 81), Note(5, 2.0, 1.0, 76),
+            Note(6, 0.0, 0.75, 74), Note(6, 1.0, 0.5, 77), Note(6, 1.5, 1.25, 74),
+            Note(7, 0.0, 1.25, 76), Note(7, 1.5, 0.5, 74), Note(7, 2.0, 1.5, 71),
+
+            // Section B (bars 8..15): brighter octave lift
+            Note(8, 0.0, 0.75, 81), Note(8, 1.0, 0.5, 79), Note(8, 1.5, 1.0, 76), Note(8, 3.0, 0.75, 72),
+            Note(9, 0.0, 0.75, 76), Note(9, 1.0, 0.5, 79), Note(9, 1.5, 1.5, 84),
+            Note(10, 0.0, 0.75, 83), Note(10, 1.0, 0.5, 79), Note(10, 1.5, 1.25, 74),
+            Note(11, 0.0, 1.25, 77), Note(11, 1.5, 0.5, 76), Note(11, 2.0, 1.5, 74),
+            Note(12, 0.0, 0.75, 72), Note(12, 1.0, 0.5, 76), Note(12, 1.5, 1.0, 81), Note(12, 3.0, 0.75, 79),
+            Note(13, 0.0, 1.0, 79), Note(13, 1.5, 1.0, 76), Note(13, 3.0, 0.75, 74),
+            Note(14, 0.0, 1.75, 76), Note(14, 2.0, 1.25, 72),
+            Note(15, 0.0, 0.75, 71), Note(15, 1.0, 0.75, 74), Note(15, 2.0, 1.5, 76),
+        )
+        for (n in lead) {
+            val start = n.bar * bar + (n.beat * beat).toInt()
+            val len = (n.dur * beat).toInt()
+            technoLead(buf, total, start, len, midi(n.midi), vol = 0.095f)
+        }
+
+        return ShortArray(total) { i ->
+            val s = buf[i].coerceIn(-1f, 1f)
+            (s * 32767f * 0.30f).toInt().toShort()
+        }
+    }
+
+    /** Punchy four-on-the-floor synth kick drum. */
+    private fun kick(out: FloatArray, total: Int, start: Int, len: Int, vol: Float) {
+        var phase = 0.0
+        for (i in 0 until len) {
+            val t = i.toFloat() / RATE
+            val freq = 42f + 105f * exp(-38f * t)
+            phase = (phase + freq / RATE) % 1.0
+            val env = min(1f, i.toFloat() / max(1, ms(2))) * exp(-18f * t)
+            out[(start + i) % total] += sin(2.0 * PI * phase).toFloat() * vol * env
+        }
+    }
+
+    /** Tight filtered noise clap/snare on beats 2 & 4. */
+    private fun clap(out: FloatArray, total: Int, start: Int, len: Int, vol: Float, seed: Int) {
+        val r = Random(seed)
+        var prev = 0f
+        for (i in 0 until len) {
+            val t = i.toFloat() / RATE
+            val n = r.nextFloat() * 2f - 1f
+            val bp = (n - prev) * 0.65f
+            prev = n
+            val env = min(1f, i.toFloat() / max(1, ms(2))) * exp(-34f * t)
+            out[(start + i) % total] += bp * vol * env
+        }
+    }
+
+    /** Crisp 16th-note techno hi-hat. */
+    private fun hihat(out: FloatArray, total: Int, start: Int, len: Int, vol: Float, seed: Int) {
+        val r = Random(seed)
+        var prev = 0f
+        var prev2 = 0f
+        for (i in 0 until len) {
+            val t = i.toFloat() / RATE
+            val n = r.nextFloat() * 2f - 1f
+            val hp1 = (n - prev) * 0.5f
+            val hp2 = (hp1 - prev2) * 0.5f
+            prev = n
+            prev2 = hp1
+            val env = min(1f, i.toFloat() / max(1, ms(1))) * exp(-60f * t)
+            out[(start + i) % total] += hp2 * vol * env
+        }
+    }
+
+    /** Pumping low-pass filtered saw/pulse bass. */
+    private fun acidBass(out: FloatArray, total: Int, start: Int, len: Int, freq: Float, vol: Float) {
+        var phase = 0.0
+        var lp = 0f
+        val atkS = max(1, ms(3))
+        val relS = max(1, ms(18))
+        for (i in 0 until len) {
+            val t = i.toFloat() / RATE
+            phase = (phase + freq / RATE) % 1.0
+            val saw = (2.0 * phase - 1.0).toFloat()
+            val sub = sin(2.0 * PI * phase).toFloat()
+            val cutoff = (0.14f + 0.34f * exp(-14f * t)).coerceIn(0.05f, 0.8f)
+            lp += cutoff * (saw - lp)
+            val atk = min(1f, i.toFloat() / atkS)
+            val rel = if (i > len - relS) (len - i).toFloat() / relS else 1f
+            val env = atk * rel * exp(-4.5f * t)
+            out[(start + i) % total] += (lp * 0.65f + sub * 0.35f) * vol * env
+        }
+    }
+
+    /** Sparkling 25%-duty chiptune arpeggio pulse. */
+    private fun arpPulse(out: FloatArray, total: Int, start: Int, len: Int, freq: Float, vol: Float) {
+        var phase = 0.0
+        val atkS = max(1, ms(2))
+        val relS = max(1, ms(15))
+        for (i in 0 until len) {
+            val t = i.toFloat() / RATE
+            phase = (phase + freq / RATE) % 1.0
+            val pulse = if (phase < 0.25) 1f else -1f
+            val atk = min(1f, i.toFloat() / atkS)
+            val rel = if (i > len - relS) (len - i).toFloat() / relS else 1f
+            val env = atk * rel * exp(-8.5f * t)
+            out[(start + i) % total] += pulse * vol * env
+        }
+    }
+
+    /** Bright, playful retro-techno synth lead with subtle vibrato. */
+    private fun technoLead(out: FloatArray, total: Int, start: Int, len: Int, freq: Float, vol: Float) {
+        var phase = 0.0
+        var lp = 0f
+        val atkS = max(1, ms(8))
+        val relS = max(1, ms(35))
+        for (i in 0 until len) {
+            val t = i.toFloat() / RATE
+            val vib = min(1f, t / 0.14f) * 0.007f * sin(2.0 * PI * 6.0 * t).toFloat()
+            phase = (phase + freq * (1f + vib) / RATE) % 1.0
+            val pulse = if (phase < 0.30) 1f else -1f
+            val tri = (if (phase < 0.5) phase * 4.0 - 1.0 else 3.0 - phase * 4.0).toFloat()
+            val raw = pulse * 0.55f + tri * 0.45f
+            lp += 0.32f * (raw - lp)
+            val atk = min(1f, i.toFloat() / atkS)
+            val rel = if (i > len - relS) (len - i).toFloat() / relS else 1f
+            val env = atk * rel * exp(-2.0f * t)
+            out[(start + i) % total] += lp * vol * env
         }
     }
 

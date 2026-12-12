@@ -96,10 +96,11 @@ download a model.
   never stalls. The game never waits on a download.
 - **Fair dealing.** Decks are shuffled from a seed, and each opponent only
   ever sees what its seat may know: its own cards, the board, the bets.
-- **Retro on purpose.** Pixel cards and fonts, lamp-lit pixel felt with
-  opponents seated in a circle around the table rail, a CRT overlay, LED
-  digits, chiptune bleeps, and a synthesized casino lounge groove
-  (SETTINGS > MUSIC).
+- **Retro on purpose.** Pixel cards and fonts, lamp-lit pixel felt in four
+  casino cloth colors (SETTINGS > TABLE FELT: green by default, plus
+  crimson, royal blue and velvet), a CRT overlay, LED digits, chiptune
+  bleeps, and two synthesized background tracks (SETTINGS > MUSIC: casino
+  lounge jazz or upbeat AI techno).
 - **Private.** No account, no ads, no analytics. The only network use is
   downloading a model you pick, from Hugging Face.
 - **Stats.** Lifetime hands played and won, win rate, biggest pot, your

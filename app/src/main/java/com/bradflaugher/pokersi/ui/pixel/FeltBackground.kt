@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.core.graphics.createBitmap
+import com.bradflaugher.pokersi.game.TableFelt
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -41,6 +42,62 @@ data class FeltColors(val deep: Color, val dark: Color, val mid: Color, val ligh
             light = Color(0xFF0C4E37),
             lamp = Color(0xFF136346),
         )
+
+        /** High-roller crimson velvet table felt. */
+        val CrimsonTable = FeltColors(
+            deep = Color(0xFF1A0309),
+            dark = Color(0xFF300712),
+            mid = Color(0xFF4A0E1E),
+            light = Color(0xFF63162A),
+            lamp = Color(0xFF7D2038),
+        )
+        val CrimsonLobby = FeltColors(
+            deep = Color(0xFF120206),
+            dark = Color(0xFF23050D),
+            mid = Color(0xFF360A16),
+            light = Color(0xFF4B1020),
+            lamp = Color(0xFF62182C),
+        )
+
+        /** Midnight Monte Carlo sapphire table felt. */
+        val RoyalTable = FeltColors(
+            deep = Color(0xFF030E20),
+            dark = Color(0xFF081C3B),
+            mid = Color(0xFF102C58),
+            light = Color(0xFF183D74),
+            lamp = Color(0xFF225092),
+        )
+        val RoyalLobby = FeltColors(
+            deep = Color(0xFF020916),
+            dark = Color(0xFF06142B),
+            mid = Color(0xFF0B2042),
+            light = Color(0xFF112E5C),
+            lamp = Color(0xFF193E78),
+        )
+
+        /** Smoky parlor amethyst / plum velvet felt. */
+        val VelvetTable = FeltColors(
+            deep = Color(0xFF12051F),
+            dark = Color(0xFF220B38),
+            mid = Color(0xFF341354),
+            light = Color(0xFF481D70),
+            lamp = Color(0xFF5D298C),
+        )
+        val VelvetLobby = FeltColors(
+            deep = Color(0xFF0C0315),
+            dark = Color(0xFF19082A),
+            mid = Color(0xFF270E40),
+            light = Color(0xFF371658),
+            lamp = Color(0xFF481F70),
+        )
+
+        /** The table or lobby [FeltColors] for [felt]. */
+        fun forFelt(felt: TableFelt, isTable: Boolean): FeltColors = when (felt) {
+            TableFelt.GREEN -> if (isTable) Table else Lobby
+            TableFelt.CRIMSON -> if (isTable) CrimsonTable else CrimsonLobby
+            TableFelt.ROYAL -> if (isTable) RoyalTable else RoyalLobby
+            TableFelt.VELVET -> if (isTable) VelvetTable else VelvetLobby
+        }
     }
 
     /**

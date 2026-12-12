@@ -30,6 +30,8 @@ class SettingsTest {
         assertTrue("sound on", s.sound.value)
         assertTrue("music on", s.music.value)
         assertEquals("full volume, as before there was a choice", SoundVolume.HIGH, s.volume.value)
+        assertEquals("classic green felt by default", TableFelt.GREEN, s.tableFelt.value)
+        assertEquals("lounge music by default", MusicTrack.LOUNGE, s.musicTrack.value)
         assertTrue("exit asks first", s.confirmExit.value)
         assertFalse(s.largerText.value)
         assertFalse(s.highContrast.value)
@@ -45,6 +47,8 @@ class SettingsTest {
         Settings(prefs).apply {
             setMusic(false)
             setVolume(SoundVolume.LOW)
+            setTableFelt(TableFelt.CRIMSON)
+            setMusicTrack(MusicTrack.TECHNO)
             setConfirmExit(false)
             setLargerText(true)
             setHighContrast(true)
@@ -52,6 +56,8 @@ class SettingsTest {
         val again = Settings(prefs)
         assertFalse(again.music.value)
         assertEquals(SoundVolume.LOW, again.volume.value)
+        assertEquals(TableFelt.CRIMSON, again.tableFelt.value)
+        assertEquals(MusicTrack.TECHNO, again.musicTrack.value)
         assertFalse(again.confirmExit.value)
         assertTrue(again.largerText.value)
         assertTrue(again.highContrast.value)
@@ -70,6 +76,18 @@ class SettingsTest {
     fun anUnknownVolumeFallsBackToHigh() {
         prefs.edit().putString("volume", "ELEVEN").commit()
         assertEquals(SoundVolume.HIGH, Settings(prefs).volume.value)
+    }
+
+    @Test
+    fun anUnknownTableFeltFallsBackToGreen() {
+        prefs.edit().putString("table_felt", "NEON").commit()
+        assertEquals(TableFelt.GREEN, Settings(prefs).tableFelt.value)
+    }
+
+    @Test
+    fun anUnknownMusicTrackFallsBackToLounge() {
+        prefs.edit().putString("music_track", "POLKA").commit()
+        assertEquals(MusicTrack.LOUNGE, Settings(prefs).musicTrack.value)
     }
 
     @Test

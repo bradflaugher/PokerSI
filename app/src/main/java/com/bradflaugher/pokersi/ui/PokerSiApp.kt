@@ -53,6 +53,7 @@ import com.bradflaugher.pokersi.ui.screens.DebugConsole
 import com.bradflaugher.pokersi.debug.AiLog
 import com.bradflaugher.pokersi.ui.screens.HowToPlayScreen
 import com.bradflaugher.pokersi.ui.screens.LocalCardSway
+import com.bradflaugher.pokersi.ui.screens.LocalTableFelt
 import com.bradflaugher.pokersi.ui.models.ModelsScreen
 import com.bradflaugher.pokersi.ui.screens.PickerCallbacks
 import com.bradflaugher.pokersi.ui.screens.PickerScreen
@@ -93,7 +94,9 @@ fun PokerSiApp(vm: PokerViewModel) {
     val s = vm.settings
     val sound by s.sound.collectAsStateWithLifecycle()
     val music by s.music.collectAsStateWithLifecycle()
+    val musicTrack by s.musicTrack.collectAsStateWithLifecycle()
     val volume by s.volume.collectAsStateWithLifecycle()
+    val tableFelt by s.tableFelt.collectAsStateWithLifecycle()
     val largerText by s.largerText.collectAsStateWithLifecycle()
     val highContrast by s.highContrast.collectAsStateWithLifecycle()
     val haptics by s.haptics.collectAsStateWithLifecycle()
@@ -103,7 +106,7 @@ fun PokerSiApp(vm: PokerViewModel) {
     val console by vm.console.collectAsStateWithLifecycle()
     val player = rememberChiptuneSound(sound, volume.gain)
     var inForeground by remember { mutableStateOf(true) }
-    rememberLoungeMusic(music, volume.gain, playing = inForeground)
+    rememberLoungeMusic(music, volume.gain, playing = inForeground, track = musicTrack)
     val haptic = LocalHapticFeedback.current
     // Bots (and their model) don't play on while nobody is looking, and music pauses too.
     LifecycleStartEffect(vm.controller) {
@@ -123,6 +126,7 @@ fun PokerSiApp(vm: PokerViewModel) {
         CompositionLocalProvider(
             LocalHapticFeedback provides if (haptics) haptic else NoHaptics,
             LocalCardSway provides sway,
+            LocalTableFelt provides tableFelt,
         ) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 val touring by vm.guide.tour.collectAsStateWithLifecycle()
@@ -259,6 +263,7 @@ private fun SettingsRoute(vm: PokerViewModel) {
     val ui = SettingsUi(
         sound = s.sound.collectAsStateWithLifecycle().value,
         music = s.music.collectAsStateWithLifecycle().value,
+        musicTrack = s.musicTrack.collectAsStateWithLifecycle().value,
         haptics = s.haptics.collectAsStateWithLifecycle().value,
         crt = s.crt.collectAsStateWithLifecycle().value,
         cardSway = s.cardSway.collectAsStateWithLifecycle().value,
@@ -268,6 +273,7 @@ private fun SettingsRoute(vm: PokerViewModel) {
         tableTalk = s.tableTalk.collectAsStateWithLifecycle().value,
         handBlur = s.handBlur.collectAsStateWithLifecycle().value,
         volume = s.volume.collectAsStateWithLifecycle().value,
+        tableFelt = s.tableFelt.collectAsStateWithLifecycle().value,
         confirmExit = s.confirmExit.collectAsStateWithLifecycle().value,
         largerText = s.largerText.collectAsStateWithLifecycle().value,
         highContrast = s.highContrast.collectAsStateWithLifecycle().value,
@@ -280,6 +286,7 @@ private fun SettingsRoute(vm: PokerViewModel) {
         SettingsCallbacks(
             onSound = s::setSound,
             onMusic = s::setMusic,
+            onMusicTrack = s::setMusicTrack,
             onHaptics = s::setHaptics,
             onCrt = s::setCrt,
             onCardSway = s::setCardSway,
@@ -289,6 +296,7 @@ private fun SettingsRoute(vm: PokerViewModel) {
             onTableTalk = s::setTableTalk,
             onHandBlur = s::setHandBlur,
             onVolume = s::setVolume,
+            onTableFelt = s::setTableFelt,
             onConfirmExit = s::setConfirmExit,
             onLargerText = s::setLargerText,
             onHighContrast = s::setHighContrast,

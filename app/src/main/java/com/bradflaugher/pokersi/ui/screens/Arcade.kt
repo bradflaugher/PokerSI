@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bradflaugher.pokersi.game.TableFelt
 import com.bradflaugher.pokersi.ui.pixel.CrtOverlay
 import com.bradflaugher.pokersi.ui.pixel.LocalPixelPalette
 import com.bradflaugher.pokersi.ui.pixel.LocalPixelUnit
@@ -68,19 +69,23 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 /** Whether cards sway idly (a setting). */
 val LocalCardSway = compositionLocalOf { true }
 
+/** The chosen table felt design (SETTINGS > TABLE FELT). */
+val LocalTableFelt = compositionLocalOf { TableFelt.GREEN }
+
 /**
- * Every screen's frame: green felt under CRT glass, content kept
+ * Every screen's frame: lamp-lit pixel felt under CRT glass, content kept
  * clear of system bars (edge to edge).
  */
 @Composable
 fun ArcadeScreen(
     modifier: Modifier = Modifier,
-    felt: FeltColors = FeltColors.Lobby,
+    felt: FeltColors? = null,
+    isTable: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val p = PixelTheme.palette
+    val colors = felt ?: FeltColors.forFelt(LocalTableFelt.current, isTable = isTable)
     CrtOverlay(modifier.fillMaxSize()) {
-        FeltBackground(Modifier.fillMaxSize(), colors = felt) {
+        FeltBackground(Modifier.fillMaxSize(), colors = colors) {
             TabletScaled(Modifier.fillMaxSize().safeDrawingPadding(), content)
         }
     }
