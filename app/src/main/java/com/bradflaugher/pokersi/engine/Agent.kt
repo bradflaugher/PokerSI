@@ -116,4 +116,12 @@ interface PlayerAgent {
      * of times with the table talk so far (for a streaming speech bubble).
      */
     suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit = {}): AgentReply
+
+    /**
+     * Optional asynchronous table talk for the seat's most recent decision,
+     * run only while the table is idle (e.g. while the human thinks) so
+     * chatter never delays a decision. Returns the finished line, or null
+     * when the seat has nothing to say. Must stop promptly when cancelled.
+     */
+    suspend fun talk(onChatter: (String) -> Unit = {}): String? = null
 }

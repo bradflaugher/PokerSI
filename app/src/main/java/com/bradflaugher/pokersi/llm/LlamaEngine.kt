@@ -52,7 +52,7 @@ class NoModelException : IllegalStateException("No model loaded")
  * failing cleanly, so the engine refuses it up front.
  */
 object MemoryCheck {
-    /** Rough RAM a loaded model needs: weights, a 4K-token KV cache and compute buffers. */
+    /** Rough RAM a loaded model needs: weights, a 2K-token KV cache and compute buffers. */
     fun estimateBytes(modelBytes: Long): Long = modelBytes + modelBytes / 5 + (256L shl 20)
 
     /** Why [modelBytes] can't be loaded on a phone with [totalMem] RAM, [availMem] of it free; null when it fits. */
@@ -346,7 +346,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
     companion object {
         private const val TAG = "LlamaEngine"
         private const val ENGINE = "ENGINE"
-        const val CONTEXT_SIZE = 4096
+        const val CONTEXT_SIZE = 2048
         private const val KEY_ID = "id"
         private const val KEY_NAME = "name"
         private const val KEY_FILE = "file"

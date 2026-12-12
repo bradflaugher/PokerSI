@@ -229,6 +229,22 @@ class GameController(
 
     /** Bumps with every bot decision, so late table talk from an earlier one is dropped. */
     private var decisionId = 0
+
+    private data class PendingBotTalk(
+        val seat: Int,
+        val hand: Hand,
+        val ctx: DecisionContext,
+    )
+
+    /** Most recent bot turn eligible for background table talk while the engine is idle. */
+    private var pendingBotTalk: PendingBotTalk? = null
+    /** Currently running background table talk job (cancelled as soon as the next decision is needed). */
+    private var talkJob: Job? = null
+    /** Bumps with every background talk launch or cancel, so stale callbacks are dropped. */
+    private var talkId = 0
+    /** Number of [Hand.history] lines already mirrored to [AiLog] for the current hand. */
+    private var handLogged = 0
+
     private var phase = TablePhase.Idle
     private var humanTurn: HumanTurn? = null
     /** The advance action picked while waiting ([togglePreAction]); cleared when it plays, is cancelled, or the street ends. */
@@ -519,6 +535,7 @@ class GameController(
     fun act(decision: Decision) {
         val d = humanDecision ?: return
         if (humanTurn?.isDiscard == true && decision !is Decision.Discard) return
+        cancelIdleTalk()
         humanDecision = null
         humanTurn = null
         preActionNote = null
@@ -614,6 +631,7 @@ class GameController(
     }
 
     private fun release() {
+        cancelIdleTalk()
         proceed?.complete(Unit)
         proceed = null
     }
@@ -624,6 +642,8 @@ class GameController(
      * already decided is scored; a hand still in play is folded (see the class doc).
      */
     fun stop() {
+        cancelIdleTalk()
+        pendingBotTalk = null
         job?.cancel()
         job = null
         clearChatter()
@@ -661,6 +681,8 @@ class GameController(
     }
 
     private suspend fun playHand(h: Hand, arrivals: Set<Int> = emptySet()) {
+        cancelIdleTalk()
+        pendingBotTalk = null
         hand = h
         clearChatter()
         streamingSeat = null
@@ -688,7 +710,7 @@ class GameController(
             }
         }
         AiLog.add(AiLogKind.TABLE, TABLE, { "hand ${h.handNumber}: ${h.variant.displayName}, blinds ${h.stakes.smallBlind}/${h.stakes.bigBlind}" })
-        var logged = h.history.size
+        handLogged = h.history.size
         publish()
         if (greeting != null) {
             awaitUnpaused()
@@ -717,10 +739,7 @@ class GameController(
                 botAct(h, seat)
                 revalidatePreAction(h)
             }
-            if (AiLog.enabled) {
-                h.history.drop(logged).forEach { AiLog.note(AiLogKind.TABLE, TABLE, it) }
-            }
-            logged = h.history.size
+            flushHandLog(h)
             publish()
             if (!outOfIt(h)) pause(pacing.actionMs)
         }
@@ -741,6 +760,7 @@ class GameController(
         if (autopilot == null) recorder?.handFinished(h)
         phase = TablePhase.HandOver
         publish()
+        startIdleTalk(h)
     }
 
     private suspend fun humanAct(h: Hand) {
@@ -782,7 +802,9 @@ class GameController(
             winnable = winnablePot(h),
         )
         publish()
+        startIdleTalk(h)
         val decision = deferred.await()
+        cancelIdleTalk()
         humanTurn = null
         h.apply(0, decision)
         humanActs++
@@ -802,6 +824,8 @@ class GameController(
         fastFold.value && autopilot == null && h.snapshot(0).seats.firstOrNull { it.seat == 0 }?.folded == true
 
     private suspend fun botAct(h: Hand, seat: Int) {
+        cancelIdleTalk()
+        pendingBotTalk = null
         awaitUnpaused()
         if (outOfIt(h)) {
             thinkingSeat = null
@@ -850,8 +874,93 @@ class GameController(
         } else {
             // A line that streamed and was then dropped (a repeat) must not linger.
             removeChatter(seat)
+            if (talks && !outOfIt(h)) pendingBotTalk = PendingBotTalk(seat, h, ctx)
         }
         h.apply(seat, decision, say)
+    }
+
+    /**
+     * Runs the most recent bot's optional LLM table talk while the engine is
+     * idle (while the human is deciding or between hands), so table talk never
+     * delays a bot's move. Preempted immediately by [cancelIdleTalk] when the
+     * next decision is needed.
+     */
+    private fun startIdleTalk(currentHand: Hand) {
+        if (!tableTalk.value || autopilot != null || outOfIt(currentHand)) {
+            pendingBotTalk = null
+            return
+        }
+        val pending = pendingBotTalk ?: return
+        pendingBotTalk = null
+        if (pending.hand !== currentHand) return
+        cancelIdleTalk()
+        val id = ++talkId
+        val seat = pending.seat
+        val ctx = pending.ctx
+        val agent = agents.getOrNull(seat) ?: return
+        val blur = blurFor(currentHand, seat, ctx)
+        val blurStreaming = blurFor(currentHand, seat, ctx, streaming = true)
+        talkJob = scope.launch {
+            var lastStreamed: String? = null
+            val onChatter: (String) -> Unit = { text ->
+                if (tableTalk.value) {
+                    scope.launch {
+                        if (id == talkId && hand === currentHand) {
+                            val tidy = tidySay(blurStreaming(text)) ?: return@launch
+                            lastStreamed = tidy
+                            streamingSeat = seat
+                            setChatter(seat, tidy, expires = false)
+                            publish()
+                        }
+                    }
+                }
+            }
+            val raw = try {
+                withContext(compute) { agent.talk(onChatter) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (id != talkId || hand !== currentHand) return@launch
+            talkJob = null
+            if (streamingSeat == seat) streamingSeat = null
+            val say = raw?.takeIf { tableTalk.value }?.let(blur)?.let(::tidySay)
+            if (say != null) {
+                val name = ctx.seats.firstOrNull { it.seat == seat }?.name ?: "Seat $seat"
+                if (HandBlur.blurred(say)) {
+                    AiLog.add(AiLogKind.TABLE, name, { "hand blur: \"$say\"" }) { "said: \"$raw\"" }
+                }
+                setChatter(seat, say)
+                talk.record(name, say, raw.let(HandBlur::clean).let(::tidySay) ?: say)
+                currentHand.recordChat(seat, say)
+                flushHandLog(currentHand)
+            } else if (lastStreamed != null && chatter[seat] == lastStreamed) {
+                // A line that streamed and was then dropped (a repeat) must not linger.
+                removeChatter(seat)
+            }
+            publish()
+        }
+    }
+
+    /** Cancels any background table talk in flight and lets partial streamed text fade cleanly. */
+    private fun cancelIdleTalk() {
+        talkId++
+        val active = talkJob ?: return
+        talkJob = null
+        val seat = streamingSeat
+        if (seat != null && thinkingSeat == null) {
+            streamingSeat = null
+            chatter[seat]?.let { expireChatter(seat, it) }
+        }
+        active.cancel()
+    }
+
+    private fun flushHandLog(h: Hand) {
+        if (AiLog.enabled) {
+            h.history.drop(handLogged).forEach { AiLog.note(AiLogKind.TABLE, TABLE, it) }
+        }
+        handLogged = h.history.size
     }
 
     /**

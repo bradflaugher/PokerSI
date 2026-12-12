@@ -186,17 +186,19 @@ inline llama_token sample(llama_context *ctx, llama_sampler *chain, llama_sample
         llama_sampler_apply(grammar, &single_p);
         if (std::isinf(single_p.data[0].logit)) {
             if (resamples) (*resamples)++;
-            fill();
-            // Fast path: test only the top-K highest-logit tokens against the grammar.
-            constexpr size_t kFastTopK = 128;
+            // Progressive top-K grammar filtering: test 128, then 1024, then 8192
+            // highest-logit tokens before falling back to the full 150k-262k vocabulary.
+            static constexpr size_t kTiers[] = {128, 1024, 8192};
             bool picked = false;
-            if (cur.size() > kFastTopK) {
-                std::nth_element(cur.begin(), cur.begin() + kFastTopK, cur.end(),
+            for (size_t k : kTiers) {
+                if (static_cast<size_t>(n_vocab) <= k) break;
+                fill();
+                std::nth_element(cur.begin(), cur.begin() + k, cur.end(),
                                  [](const llama_token_data &a, const llama_token_data &b) { return a.logit > b.logit; });
-                llama_token_data_array top_p = {cur.data(), kFastTopK, -1, false};
+                llama_token_data_array top_p = {cur.data(), k, -1, false};
                 llama_sampler_apply(grammar, &top_p);
                 size_t valid = 0;
-                for (size_t i = 0; i < kFastTopK; i++) {
+                for (size_t i = 0; i < k; i++) {
                     if (!std::isinf(cur[i].logit)) cur[valid++] = cur[i];
                 }
                 if (valid > 0) {
@@ -204,6 +206,7 @@ inline llama_token sample(llama_context *ctx, llama_sampler *chain, llama_sample
                     llama_sampler_apply(chain, &valid_p);
                     token = valid_p.data[valid_p.selected].id;
                     picked = true;
+                    break;
                 }
             }
             if (!picked) {

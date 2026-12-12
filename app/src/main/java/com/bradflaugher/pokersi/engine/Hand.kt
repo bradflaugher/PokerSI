@@ -198,6 +198,13 @@ class Hand(
         if (discardRound) applyDiscard(seat, (d as Decision.Discard).indices) else applyBet(seat, d)
     }
 
+    /** Posts [say] as table talk from [seat] (e.g. asynchronous talk while the human thinks). */
+    fun recordChat(seat: Int, say: String) {
+        if (seat !in seats.indices) return
+        val line = say.trim().takeIf { it.isNotEmpty() } ?: return
+        _events += HandEvent.Chat(seat, line, "${seats[seat].name} says \"$line\"")
+    }
+
     /** Every card [seat] holds, face down ones included: for the game layer, never for other agents. */
     fun holeCards(seat: Int): List<Card> = seats[seat].cards.toList()
 
