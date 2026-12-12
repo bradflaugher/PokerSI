@@ -262,6 +262,7 @@ private fun FaqRow(faq: Faq, open: Boolean, onToggle: () -> Unit) {
 /** The settings as the screen shows them. */
 data class SettingsUi(
     val sound: Boolean = true,
+    val music: Boolean = true,
     val haptics: Boolean = true,
     val crt: Boolean = true,
     val cardSway: Boolean = true,
@@ -281,6 +282,7 @@ data class SettingsUi(
 
 class SettingsCallbacks(
     val onSound: (Boolean) -> Unit = {},
+    val onMusic: (Boolean) -> Unit = {},
     val onHaptics: (Boolean) -> Unit = {},
     val onCrt: (Boolean) -> Unit = {},
     val onCardSway: (Boolean) -> Unit = {},
@@ -340,8 +342,10 @@ fun SettingsScreen(settings: SettingsUi, callbacks: SettingsCallbacks, modifier:
                 PixelPanel(Modifier.readable(), title = "SOUND & FEEL", paddingUnits = 2) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         ToggleRow("SOUND", "Chiptune bleeps", settings.sound, callbacks.onSound)
-                        ChoiceSetting("VOLUME", if (settings.sound) "How loud the bleeps are" else "Switch SOUND on to choose") {
-                            ChoiceRow(SoundVolume.entries, settings.volume, { it.label }, callbacks.onVolume, enabled = settings.sound, sound = null)
+                        ToggleRow("MUSIC", "Casino lounge groove", settings.music, callbacks.onMusic)
+                        val audioOn = settings.sound || settings.music
+                        ChoiceSetting("VOLUME", if (audioOn) "How loud sound and music are" else "Switch SOUND or MUSIC on to choose") {
+                            ChoiceRow(SoundVolume.entries, settings.volume, { it.label }, callbacks.onVolume, enabled = audioOn, sound = null)
                         }
                         ToggleRow("HAPTICS", "Buzz on buttons", settings.haptics, callbacks.onHaptics)
                         ToggleRow("CRT GLASS", "Scanlines and vignette", settings.crt, callbacks.onCrt)

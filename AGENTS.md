@@ -64,7 +64,7 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
     talks about this turn).
   - `ui/` — Compose. The pixel design system (`ui/pixel/`: fonts, palette,
     `PixelCard`, buttons, LED digits, green felt, CRT overlay, procedural
-    pixel avatars, chiptune sound), and the screens: title, game picker,
+    pixel avatars, chiptune sound, procedural casino lounge music), and the screens: title, game picker,
     table, run tour, models, how-to-play, settings, stats, the first-run
     tour (`Tips.kt`), the one-time table hints (`Coach.kt`), `ConfirmDialog`
     and the drop-down `DebugConsole`.
@@ -122,8 +122,9 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
   House Bot and sit-down catchphrases included. The rules below are for
   when it is on.
 - **Table talk stays fresh.** Small models parrot whatever the prompt
-  repeats, so the catchphrase is not in the prompt (it is said when a
-  character sits down, and offered only now and then by `TalkPlan`). Each
+  repeats, so the catchphrase is not in the prompt (one opponent greets with
+  their catchphrase when sitting down at a fresh table, and `TalkPlan` offers
+  catchphrases only now and then). Each
   prompt carries a short, varied hint (react to the last action, answer
   whoever spoke, tease someone, the pot, the board, something in
   character), the latest lines by others and the character's own last
