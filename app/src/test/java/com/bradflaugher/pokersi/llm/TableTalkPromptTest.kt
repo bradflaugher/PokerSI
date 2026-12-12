@@ -449,6 +449,8 @@ class TableTalkPromptTest {
         assertEquals("My horse smells a bluff brewing!", say)
         assertTrue("streamed standalone banter", bubble.isNotEmpty())
         assertEquals(1, backend.prompts.size)
+        // Reuses the exact same system prompt as decisions for KV-cache prefix reuse.
+        assertEquals(PokerPrompt.build(context, cowboy)[0], backend.prompts[0][0])
         val joined = backend.prompts[0].joinToString("\n") { it.content }
         for (card in context.holeCards) {
             assertFalse("standalone banter prompt must never expose hole card $card", joined.contains(card.toString()))

@@ -184,15 +184,11 @@ object PokerPrompt {
     /**
      * Compact standalone banter prompt when a character chimes in during idle
      * time without having just decided (e.g. the human is first to act, or a
-     * second opponent answers the first). Deliberately omits hole cards so the
-     * model stays fast (~110 tokens) and cannot leak its hand.
+     * second opponent answers the first). Reuses [system] so the KV cache stays
+     * warm if this opponent decides next, while omitting hole cards so the
+     * model cannot leak its hand.
      */
     fun standaloneTalk(context: DecisionContext, persona: Persona, plan: TalkPlan): List<ChatMessage> {
-        val sys = buildString {
-            appendLine("You are ${persona.name}, a character playing poker at a friendly game night. ${persona.bio}")
-            appendLine("You talk like ${persona.voice}.")
-            append("Reply with one JSON object only: {\"say\": \"<table talk>\"}. One short, funny sentence in your voice, under 12 words, family friendly. Never name any card.")
-        }
         val user = buildString {
             appendLine("Hand #${context.handNumber}, ${context.street}. Pot: ${context.pot}.")
             if (context.board.isNotEmpty()) appendLine("Board: ${context.board.joinToString(" ")}.")
@@ -203,9 +199,9 @@ object PokerPrompt {
             if (plan.mine.isNotEmpty()) {
                 appendLine("You already said ${plan.mine.joinToString(", ") { "\"$it\"" }}. Don't repeat yourself.")
             }
-            append("Say something as ${voiceShort(persona)}: ${plan.hint}")
+            append("Say something as ${voiceShort(persona)}: ${plan.hint} One short, funny sentence under 12 words, JSON only: {\"say\": \"...\"}. Keep your cards secret.")
         }
-        return listOf(ChatMessage.system(sys), ChatMessage.user(user))
+        return listOf(ChatMessage.system(system(persona, context.legal.discard != null)), ChatMessage.user(user))
     }
 
     /** "an old-west cowboy" from "an old-west cowboy: says howdy...". */
