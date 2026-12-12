@@ -45,7 +45,9 @@ import androidx.compose.ui.unit.sp
 import com.bradflaugher.pokersi.engine.Card
 import com.bradflaugher.pokersi.engine.GameVariant
 import com.bradflaugher.pokersi.game.GameSpeed
+import com.bradflaugher.pokersi.game.MusicTrack
 import com.bradflaugher.pokersi.game.SoundVolume
+import com.bradflaugher.pokersi.game.TableFelt
 import com.bradflaugher.pokersi.ui.pixel.LocalSoundPlayer
 import com.bradflaugher.pokersi.ui.pixel.Sfx
 import com.bradflaugher.pokersi.ui.pixel.Mood
@@ -57,6 +59,7 @@ import com.bradflaugher.pokersi.ui.pixel.PixelButton
 import com.bradflaugher.pokersi.ui.pixel.PixelButtonVariant
 import com.bradflaugher.pokersi.ui.pixel.PixelCard
 import com.bradflaugher.pokersi.ui.pixel.PixelPanel
+import com.bradflaugher.pokersi.ui.pixel.PixelSpacing
 import com.bradflaugher.pokersi.ui.pixel.PixelText
 import com.bradflaugher.pokersi.ui.pixel.PixelTheme
 import com.bradflaugher.pokersi.ui.pixel.PixelType
@@ -263,6 +266,7 @@ private fun FaqRow(faq: Faq, open: Boolean, onToggle: () -> Unit) {
 data class SettingsUi(
     val sound: Boolean = true,
     val music: Boolean = true,
+    val musicTrack: MusicTrack = MusicTrack.LOUNGE,
     val haptics: Boolean = true,
     val crt: Boolean = true,
     val cardSway: Boolean = true,
@@ -272,6 +276,7 @@ data class SettingsUi(
     val tableTalk: Boolean = true,
     val handBlur: Boolean = true,
     val volume: SoundVolume = SoundVolume.HIGH,
+    val tableFelt: TableFelt = TableFelt.GREEN,
     val confirmExit: Boolean = true,
     val largerText: Boolean = false,
     val highContrast: Boolean = false,
@@ -283,6 +288,7 @@ data class SettingsUi(
 class SettingsCallbacks(
     val onSound: (Boolean) -> Unit = {},
     val onMusic: (Boolean) -> Unit = {},
+    val onMusicTrack: (MusicTrack) -> Unit = {},
     val onHaptics: (Boolean) -> Unit = {},
     val onCrt: (Boolean) -> Unit = {},
     val onCardSway: (Boolean) -> Unit = {},
@@ -292,6 +298,7 @@ class SettingsCallbacks(
     val onTableTalk: (Boolean) -> Unit = {},
     val onHandBlur: (Boolean) -> Unit = {},
     val onVolume: (SoundVolume) -> Unit = {},
+    val onTableFelt: (TableFelt) -> Unit = {},
     val onConfirmExit: (Boolean) -> Unit = {},
     val onLargerText: (Boolean) -> Unit = {},
     val onHighContrast: (Boolean) -> Unit = {},
@@ -342,12 +349,24 @@ fun SettingsScreen(settings: SettingsUi, callbacks: SettingsCallbacks, modifier:
                 PixelPanel(Modifier.readable(), title = "SOUND & FEEL", paddingUnits = 2) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         ToggleRow("SOUND", "Chiptune bleeps", settings.sound, callbacks.onSound)
-                        ToggleRow("MUSIC", "Casino lounge groove", settings.music, callbacks.onMusic)
+                        ToggleRow("MUSIC", "Background music", settings.music, callbacks.onMusic)
+                        if (settings.music) {
+                            ChoiceSetting("MUSIC STYLE", "Casino lounge jazz or upbeat AI techno") {
+                                ChoiceRow(MusicTrack.entries, settings.musicTrack, { it.label }, callbacks.onMusicTrack)
+                            }
+                        }
                         val audioOn = settings.sound || settings.music
                         ChoiceSetting("VOLUME", if (audioOn) "How loud sound and music are" else "Switch SOUND or MUSIC on to choose") {
                             ChoiceRow(SoundVolume.entries, settings.volume, { it.label }, callbacks.onVolume, enabled = audioOn, sound = null)
                         }
                         ToggleRow("HAPTICS", "Buzz on buttons", settings.haptics, callbacks.onHaptics)
+                        ChoiceSetting("TABLE FELT", "Pick the cloth behind the table") {
+                            Column(verticalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
+                                TableFelt.entries.chunked(2).forEach { row ->
+                                    ChoiceRow(row, settings.tableFelt, { it.label }, callbacks.onTableFelt)
+                                }
+                            }
+                        }
                         ToggleRow("CRT GLASS", "Scanlines and vignette", settings.crt, callbacks.onCrt)
                         ToggleRow("CARD SWAY", "Cards bob gently", settings.cardSway, callbacks.onCardSway)
                     }

@@ -16,6 +16,20 @@ enum class SoundVolume(val gain: Float, val label: String) {
     HIGH(1f, "HIGH"),
 }
 
+/** SETTINGS > TABLE FELT: the casino baize color behind the cards. GREEN is the default. */
+enum class TableFelt(val label: String) {
+    GREEN("GREEN"),
+    CRIMSON("CRIMSON"),
+    ROYAL("ROYAL"),
+    VELVET("VELVET"),
+}
+
+/** SETTINGS > MUSIC STYLE: background music track. LOUNGE is the default. */
+enum class MusicTrack(val label: String) {
+    LOUNGE("LOUNGE"),
+    TECHNO("TECHNO"),
+}
+
 /** Player preferences, persisted in [prefs] and observable as StateFlows. */
 class Settings(private val prefs: SharedPreferences) {
     private val _sound = MutableStateFlow(prefs.getBoolean(KEY_SOUND, true))
@@ -35,6 +49,12 @@ class Settings(private val prefs: SharedPreferences) {
     )
     private val _volume = MutableStateFlow(
         prefs.getString(KEY_VOLUME, null)?.let { s -> SoundVolume.entries.firstOrNull { it.name == s } } ?: SoundVolume.HIGH,
+    )
+    private val _tableFelt = MutableStateFlow(
+        prefs.getString(KEY_TABLE_FELT, null)?.let { s -> TableFelt.entries.firstOrNull { it.name == s } } ?: TableFelt.GREEN,
+    )
+    private val _musicTrack = MutableStateFlow(
+        prefs.getString(KEY_MUSIC_TRACK, null)?.let { s -> MusicTrack.entries.firstOrNull { it.name == s } } ?: MusicTrack.LOUNGE,
     )
 
     val sound: StateFlow<Boolean> = _sound.asStateFlow()
@@ -64,6 +84,12 @@ class Settings(private val prefs: SharedPreferences) {
     /** SETTINGS > VOLUME: LOW, MED or HIGH (full, the default). SOUND switches it all off. */
     val volume: StateFlow<SoundVolume> = _volume.asStateFlow()
 
+    /** SETTINGS > TABLE FELT: GREEN (default), CRIMSON, ROYAL or VELVET. */
+    val tableFelt: StateFlow<TableFelt> = _tableFelt.asStateFlow()
+
+    /** SETTINGS > MUSIC STYLE: LOUNGE (default) or TECHNO. */
+    val musicTrack: StateFlow<MusicTrack> = _musicTrack.asStateFlow()
+
     /** SETTINGS > CONFIRM EXIT: Back on the title screen asks before leaving the app. On by default. */
     val confirmExit: StateFlow<Boolean> = _confirmExit.asStateFlow()
 
@@ -91,6 +117,16 @@ class Settings(private val prefs: SharedPreferences) {
         prefs.edit { putString(KEY_VOLUME, volume.name) }
     }
 
+    fun setTableFelt(felt: TableFelt) {
+        _tableFelt.value = felt
+        prefs.edit { putString(KEY_TABLE_FELT, felt.name) }
+    }
+
+    fun setMusicTrack(track: MusicTrack) {
+        _musicTrack.value = track
+        prefs.edit { putString(KEY_MUSIC_TRACK, track.name) }
+    }
+
     fun setSpeed(speed: GameSpeed) {
         _speed.value = speed
         prefs.edit { putString(KEY_SPEED, speed.name) }
@@ -113,6 +149,8 @@ class Settings(private val prefs: SharedPreferences) {
         const val KEY_TABLE_TALK = "table_talk"
         const val KEY_HAND_BLUR = "hand_blur"
         const val KEY_VOLUME = "volume"
+        const val KEY_TABLE_FELT = "table_felt"
+        const val KEY_MUSIC_TRACK = "music_track"
         const val KEY_CONFIRM_EXIT = "confirm_exit"
         const val KEY_LARGER_TEXT = "larger_text"
         const val KEY_HIGH_CONTRAST = "high_contrast"

@@ -28,10 +28,16 @@ class ContrastTest {
 
     @Test
     fun textOnFeltIsLegible() {
-        val felts = listOf(
-            "lobby mid" to FeltColors.Lobby.mid, "lobby light" to FeltColors.Lobby.light,
-            "table mid" to FeltColors.Table.mid, "table dark" to FeltColors.Table.dark,
-        )
+        val felts = com.bradflaugher.pokersi.game.TableFelt.entries.flatMap { f ->
+            val lobby = FeltColors.forFelt(f, isTable = false)
+            val table = FeltColors.forFelt(f, isTable = true)
+            listOf(
+                "${f.name} lobby mid" to lobby.mid,
+                "${f.name} lobby light" to lobby.light,
+                "${f.name} table mid" to table.mid,
+                "${f.name} table dark" to table.dark,
+            )
+        }
         val inks = listOf("gray" to p.gray, "white" to p.white, "cream" to p.cardCream, "yellow" to p.yellow, "teal" to p.teal, "amber" to p.ledAmber)
         for ((fn, felt) in felts) for ((tn, text) in inks) assertContrast("$tn on $fn", text, felt)
     }

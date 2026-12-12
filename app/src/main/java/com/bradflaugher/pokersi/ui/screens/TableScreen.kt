@@ -222,7 +222,7 @@ fun TableScreen(
     /** The one-time hint to show ([CoachLayer]), if any. */
     coach: Coach? = null,
 ) {
-    ArcadeScreen(modifier, felt = FeltColors.Table) {
+    ArcadeScreen(modifier, isTable = true) {
         BoxWithConstraints(Modifier.fillMaxSize().shake(state.celebrate.takeIf { it > 0 }, strength = 10.dp)) {
             val m = tableMetrics(
                 maxWidth, maxHeight, state.opponents.size,
@@ -240,12 +240,10 @@ fun TableScreen(
                         Column(Modifier.weight(1.4f).fillMaxHeight()) {
                             TableHeader(state, callbacks, consoleSlot = false, track)
                             if (run != null) RunHud(run, Modifier.padding(bottom = 6.dp))
-                            Column(Modifier.weight(1f).fillMaxWidth().tableOval(hasFlanks = state.opponents.size >= 4)) {
-                                OpponentsArea(state, m, track, track(SPOT_OPPONENTS))
-                                Spacer(Modifier.weight(1f))
-                                BoardArea(state, m, roomForOdds, track(SPOT_BOARD))
-                                Spacer(Modifier.weight(1f))
-                            }
+                            OpponentsArea(state, m, track, track(SPOT_OPPONENTS))
+                            Spacer(Modifier.weight(1f))
+                            BoardArea(state, m, roomForOdds, track(SPOT_BOARD))
+                            Spacer(Modifier.weight(1f))
                         }
                         Column(Modifier.weight(1f).fillMaxHeight().padding(bottom = 6.dp), verticalArrangement = Arrangement.Bottom) {
                             // The console's "~" ([ConsoleToggle]) sits at the top of this column.
@@ -259,12 +257,10 @@ fun TableScreen(
                     Column(Modifier.fillMaxSize().padding(horizontal = 8.dp).padding(bottom = 6.dp)) {
                         TableHeader(state, callbacks, consoleSlot = callbacks.consoleSlot, track)
                         if (run != null) RunHud(run, Modifier.padding(bottom = 6.dp))
-                        Column(Modifier.weight(1f).fillMaxWidth().tableOval(hasFlanks = state.opponents.size >= 4)) {
-                            OpponentsArea(state, m, track, track(SPOT_OPPONENTS))
-                            Spacer(Modifier.weight(1f))
-                            BoardArea(state, m, roomForOdds, track(SPOT_BOARD))
-                            Spacer(Modifier.weight(1.15f))
-                        }
+                        OpponentsArea(state, m, track, track(SPOT_OPPONENTS))
+                        Spacer(Modifier.weight(1f))
+                        BoardArea(state, m, roomForOdds, track(SPOT_BOARD))
+                        Spacer(Modifier.weight(1.3f))
                         HumanArea(state, m, callbacks, track(SPOT_HUMAN))
                         ActionArea(state, callbacks, run)
                     }
@@ -308,126 +304,23 @@ private fun TableHeader(state: TableUiState, callbacks: TableCallbacks, consoleS
 
 // ---------------------------------------------------------------- opponents
 
-/**
- * Arranges [opponents] (already in clockwise seat order starting left of the
- * human at the bottom) into an upper-table arc so turns flow clockwise around
- * the felt instead of left-to-right grid rows:
- * - 1..3 opponents: a single arched crown (center seat raised when 3).
- * - 4 opponents: top crown [seat 2, seat 3] over wider outer flanks [seat 1, seat 4].
- * - 5 opponents: top crown [seat 2, seat 3, seat 4] over outer flanks [seat 1, seat 5].
- */
-internal data class OpponentArc(
-    val crown: List<SeatUi>,
-    val flanks: Pair<SeatUi, SeatUi>? = null,
-)
-
-internal fun opponentArc(opponents: List<SeatUi>): OpponentArc = when (opponents.size) {
-    0, 1, 2, 3 -> OpponentArc(crown = opponents)
-    4 -> OpponentArc(crown = listOf(opponents[1], opponents[2]), flanks = opponents[0] to opponents[3])
-    else -> OpponentArc(
-        crown = opponents.subList(1, opponents.size - 1),
-        flanks = opponents.first() to opponents.last(),
-    )
-}
-
-/**
- * Draws a subtle stepped pixel-art poker table rail and inner betting line
- * behind the ring of opponents and center board, giving the table a real
- * casino-circle feel without adding layout height or cluttering cards.
- */
-@Composable
-private fun Modifier.tableOval(hasFlanks: Boolean): Modifier {
-    val p = PixelTheme.palette
-    val unit = LocalPixelUnit.current
-    return this.drawBehind {
-        val w = size.width
-        val h = size.height
-        if (w <= 0f || h <= 0f) return@drawBehind
-        val padX = (w * 0.04f).coerceAtLeast(unit * 2f)
-        val topY = if (hasFlanks) h * 0.20f else h * 0.14f
-        val botY = (h - unit * 3f).coerceAtLeast(topY + unit * 12f)
-        val rx = (w - 2f * padX).coerceAtLeast(unit * 12f)
-        val ry = (botY - topY).coerceAtLeast(unit * 12f)
-        val corner = (minOf(rx, ry) * 0.36f).coerceIn(unit * 6f, unit * 28f)
-        val r = androidx.compose.ui.geometry.CornerRadius(corner, corner)
-        val strokeOuter = (unit * 3).toFloat()
-        val strokeInner = unit.toFloat()
-
-        // Dark rail shadow / rim.
-        drawRoundRect(
-            color = p.ink.copy(alpha = 0.42f),
-            topLeft = Offset(padX, topY),
-            size = androidx.compose.ui.geometry.Size(rx, ry),
-            cornerRadius = r,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeOuter),
-        )
-        // Warm felt-edge rail highlight.
-        drawRoundRect(
-            color = p.feltLight.copy(alpha = 0.45f),
-            topLeft = Offset(padX + unit * 2f, topY + unit * 2f),
-            size = androidx.compose.ui.geometry.Size((rx - unit * 4f).coerceAtLeast(1f), (ry - unit * 4f).coerceAtLeast(1f)),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius((corner - unit * 2f).coerceAtLeast(0f)),
-            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeInner),
-        )
-        // Classic casino gold betting pinstripe inside the rail.
-        val inset = unit * 6f
-        if (rx > inset * 2f && ry > inset * 2f) {
-            drawRoundRect(
-                color = p.gold.copy(alpha = 0.22f),
-                topLeft = Offset(padX + inset, topY + inset),
-                size = androidx.compose.ui.geometry.Size(rx - inset * 2f, ry - inset * 2f),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius((corner - inset).coerceAtLeast(0f)),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeInner),
-            )
-        }
-    }
-}
-
 @Composable
 private fun OpponentsArea(state: TableUiState, m: TableMetrics, track: (Int) -> Modifier, modifier: Modifier = Modifier) {
-    val arc = opponentArc(state.opponents)
-    val archDrop = if (m.big) 14.dp else 10.dp
+    val opponents = state.opponents
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (arc.crown.isNotEmpty()) {
-            val crownInset = when {
-                arc.flanks != null && arc.crown.size == 2 -> if (m.big) 44.dp else 22.dp
-                arc.crown.size == 2 -> if (m.big) 28.dp else 10.dp
-                else -> 0.dp
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = crownInset),
-                horizontalArrangement = Arrangement.spacedBy(if (arc.crown.size == 2) 14.dp else 6.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.Top,
-            ) {
-                arc.crown.forEachIndexed { idx, seat ->
-                    val drop = if (arc.crown.size == 3 && idx != 1) archDrop else 0.dp
-                    val seatMod = if (arc.crown.size == 1) {
-                        Modifier.widthIn(min = 150.dp, max = 210.dp)
-                    } else {
-                        Modifier.weight(1f, fill = true).widthIn(max = 210.dp)
-                    }
+        opponents.chunked(m.seatsPerRow).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                row.forEach { seat ->
                     OpponentSeat(
                         seat, m, state,
-                        seatMod.padding(top = drop).then(track(seat.seat)),
+                        Modifier
+                            .weight(1f, fill = true)
+                            .widthIn(max = 220.dp)
+                            .then(track(seat.seat)),
                     )
                 }
-            }
-        }
-        arc.flanks?.let { (leftSeat, rightSeat) ->
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OpponentSeat(
-                    leftSeat, m, state,
-                    Modifier.weight(1f, fill = true).widthIn(max = 200.dp).then(track(leftSeat.seat)),
-                )
-                Spacer(Modifier.weight(if (m.big) 0.7f else 0.35f))
-                OpponentSeat(
-                    rightSeat, m, state,
-                    Modifier.weight(1f, fill = true).widthIn(max = 200.dp).then(track(rightSeat.seat)),
-                )
+                // Keep a lone last-row seat the same width as the others.
+                repeat(m.seatsPerRow - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -775,7 +668,7 @@ private fun OddsTable(made: HandCategory?, modifier: Modifier = Modifier) {
 
 @Composable
 private fun EmptyCardSlot(size: Dp) {
-    val p = PixelTheme.palette
+    val felt = FeltColors.forFelt(LocalTableFelt.current, isTable = true)
     val unit = LocalPixelUnit.current
     val density = LocalDensity.current
     val scale = with(density) { cardScaleFor(size.toPx()) }
@@ -783,7 +676,7 @@ private fun EmptyCardSlot(size: Dp) {
     val h = with(density) { (scale * 63).toDp() }
     Canvas(Modifier.size(w, h)) {
         val iw = this.size.width.toInt(); val ih = this.size.height.toInt()
-        pxBox(0, 0, iw, ih, unit, p.feltLight.copy(alpha = 0.55f), p.feltDark.copy(alpha = 0.55f))
+        pxBox(0, 0, iw, ih, unit, felt.lamp.copy(alpha = 0.65f), felt.dark.copy(alpha = 0.65f))
     }
 }
 
