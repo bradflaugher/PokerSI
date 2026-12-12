@@ -34,6 +34,7 @@ class LoungeMusic(
     @Volatile private var broken = false
     @Volatile private var cursor = 0
 
+    @Synchronized
     fun update(enabled: Boolean, volume: Float, playing: Boolean) {
         this.enabled = enabled
         this.volume = volume
@@ -85,14 +86,23 @@ class LoungeMusic(
                     if (pos >= pcm.size) pos = 0
                 }
                 cursor = pos
-                track.write(chunk, 0, CHUNK)
+                val written = track.write(chunk, 0, CHUNK)
+                if (written < 0) {
+                    fail(IllegalStateException("AudioTrack.write returned $written"))
+                    break
+                }
             }
         } catch (_: InterruptedException) {
         } catch (t: Throwable) {
             fail(t)
         } finally {
             try { track?.stop(); track?.release() } catch (_: Throwable) { }
-            synchronized(this) { if (thread === Thread.currentThread()) thread = null }
+            synchronized(this) {
+                if (thread === Thread.currentThread()) {
+                    thread = null
+                    if (enabled && playing && !closed && !broken) ensureThread()
+                }
+            }
         }
     }
 
