@@ -58,10 +58,10 @@ download a model.
   model. Every decision is a fresh, self-contained prompt: the persona, the
   rules, what that seat can see, the legal actions and its current hand in
   plain words. The move is generated first on its own, held to a tiny JSON
-  shape by a grammar (`{"action": "raise", "amount": 120}`) and clamped to
-  something legal; optional table talk (`{"say": "..."}`) runs as a short
-  follow-up reusing the decision's cache, so slow chatter never delays or
-  overrides the move.
+  shape by a grammar (`{"action": "raise", "amount": 120}`) and applied right
+  away; optional table talk (`{"say": "..."}`) runs in the background while
+  you are thinking or between hands, reusing the decision's cache and stopping
+  cleanly the moment you act, so chatter never delays a move.
 - **Table talk.** The characters chat in speech bubbles (SETTINGS > TABLE
   TALK, on by default; off makes every turn a quiet, quicker one). Each turn a character gets a
   different nudge (react to the last bet, answer whoever spoke, tease

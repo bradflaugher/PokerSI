@@ -202,56 +202,73 @@ class TableTalkPromptTest {
     @Test
     fun aRepeatedLineNeverReachesTheBubble() = runBlocking {
         val talk = talkWith("Calamity Kate" to "Saddle up, partner.")
-        val backend = ScriptedBackend("""{"action": "check", "amount": 0, "say": "Saddle up, partner."}""")
+        val backend = ScriptedBackend("""{"action": "check", "amount": 0}""", """{"say": "Saddle up, partner."}""")
         val agent = LlmAgent(backend, cowboy, houseBot, talk, random = Random(2), alwaysTalks = true)
         val bubble = mutableListOf<String>()
         val reply = agent.decide(context) { bubble += it }
         assertEquals(Decision.Check, reply.decision)
+        assertEquals("decide never waits for table talk", null, reply.say)
+        assertEquals("only the decision call ran", 1, backend.prompts.size)
+        val say = agent.talk { bubble += it }
         assertTrue("streamed: $bubble", bubble.none { "saddle" in it.lowercase() })
         // Swapped for a fresh House Bot line for the decision, or silence.
-        assertTrue(reply.say == null || reply.say in BotLines.lines.getValue(com.bradflaugher.pokersi.engine.TalkMoment.CHECK))
-        assertEquals(reply.say, bubble.lastOrNull())
+        assertTrue(say == null || say in BotLines.lines.getValue(com.bradflaugher.pokersi.engine.TalkMoment.CHECK))
+        assertEquals(say, bubble.lastOrNull())
     }
 
     @Test
     fun thePromptSaysNotToMentionTheCards() = runBlocking {
         val backend = ScriptedBackend("""{"action": "check", "amount": 0}""", """{"say": "Yeehaw!"}""")
-        LlmAgent(backend, cowboy, houseBot, TableTalk(), alwaysTalks = true).decide(context)
+        val agent = LlmAgent(backend, cowboy, houseBot, TableTalk(), alwaysTalks = true)
+        agent.decide(context)
+        assertEquals(1, backend.prompts.size)
+        agent.talk()
         assertEquals(2, backend.prompts.size)
         assertTrue(backend.prompts[1].last().content.contains("Keep your cards secret."))
     }
 
     @Test
     fun aSayCutOffByTheTokenLimitKeepsItsWholeWords() = runBlocking {
-        val backend = ScriptedBackend("""{"action": "check", "amount": 0, "say": "Howdy, Miss Quill, my fri""")
+        val backend = ScriptedBackend("""{"action": "check", "amount": 0}""", """{"say": "Howdy, Miss Quill, my fri""")
         val bubble = mutableListOf<String>()
-        val reply = LlmAgent(backend, cowboy, houseBot, TableTalk(), alwaysTalks = true).decide(context) { bubble += it }
-        assertEquals("Howdy, Miss Quill, my", reply.say)
+        val agent = LlmAgent(backend, cowboy, houseBot, TableTalk(), alwaysTalks = true)
+        agent.decide(context)
+        val say = agent.talk { bubble += it }
+        assertEquals("Howdy, Miss Quill, my", say)
         assertTrue("streamed: $bubble", bubble.none { it.endsWith("fri") })
         // Punctuation ends a word, so a cut-off line ending in it is kept whole.
-        val punct = ScriptedBackend("""{"action": "check", "amount": 0, "say": "Howdy, partner!""")
-        assertEquals("Howdy, partner!", LlmAgent(punct, cowboy, houseBot, TableTalk(), alwaysTalks = true).decide(context).say)
-        val paren = ScriptedBackend("""{"action": "check", "amount": 0, "say": "Howdy, (partner)""")
-        assertEquals("Howdy, (partner)", LlmAgent(paren, cowboy, houseBot, TableTalk(), alwaysTalks = true).decide(context).say)
+        val punct = ScriptedBackend("""{"action": "check", "amount": 0}""", """{"say": "Howdy, partner!""")
+        val punctAgent = LlmAgent(punct, cowboy, houseBot, TableTalk(), alwaysTalks = true)
+        punctAgent.decide(context)
+        assertEquals("Howdy, partner!", punctAgent.talk())
+        val paren = ScriptedBackend("""{"action": "check", "amount": 0}""", """{"say": "Howdy, (partner)""")
+        val parenAgent = LlmAgent(paren, cowboy, houseBot, TableTalk(), alwaysTalks = true)
+        parenAgent.decide(context)
+        assertEquals("Howdy, (partner)", parenAgent.talk())
     }
 
     @Test
     fun anEmptySayWhileStreamingIsNotAFailure() = runBlocking {
         // A token that ends right after the opening quote: the say so far is "".
+        var calls = 0
         val backend = object : LlmBackend {
             override val isReady = true
             override suspend fun generate(
                 messages: List<ChatMessage>, grammar: String?, maxTokens: Int, temperature: Float, seed: Int, timeoutMs: Long,
                 onText: (String) -> Boolean,
             ): String {
-                val reply = """{"action": "check", "amount": 0, "say": "Howdy there!"}"""
+                calls++
+                if (calls == 1) return """{"action": "check", "amount": 0}"""
+                val reply = """{"say": "Howdy there!"}"""
                 onText(reply.substringBefore("Howdy"))
                 onText(reply)
                 return reply
             }
         }
-        val reply = LlmAgent(backend, cowboy, houseBot, TableTalk(), alwaysTalks = true).decide(context)
-        assertEquals("the model decided, not the House Bot", "Howdy there!", reply.say)
+        val agent = LlmAgent(backend, cowboy, houseBot, TableTalk(), alwaysTalks = true)
+        val reply = agent.decide(context)
+        assertEquals(Decision.Check, reply.decision)
+        assertEquals("the model decided, not the House Bot", "Howdy there!", agent.talk())
     }
 
     @Test
@@ -264,7 +281,11 @@ class TableTalkPromptTest {
         val agent = LlmAgent(backend, cowboy, houseBot, talk, alwaysTalks = true)
         val bubble = mutableListOf<String>()
         val reply = agent.decide(context) { bubble += it }
-        assertEquals("Howdy, Miss Quill, my horse says hush.", reply.say)
+        assertEquals(Decision.Check, reply.decision)
+        assertEquals(null, reply.say)
+        assertTrue("nothing streamed during decide", bubble.isEmpty())
+        val say = agent.talk { bubble += it }
+        assertEquals("Howdy, Miss Quill, my horse says hush.", say)
         assertTrue("it streamed", bubble.size > 2)
         // The agent doesn't record; the table does once the line is said.
         assertEquals(1, talk.recent(10).size)
@@ -275,28 +296,34 @@ class TableTalkPromptTest {
         assertEquals(backend.prompts[0][0], backend.prompts[1][0])
         assertEquals(backend.prompts[0][1], backend.prompts[1][1])
         assertTrue(backend.prompts[1].last().content.contains("Miss Quill: \"Shhh! I'm raising.\""))
+        // Calling talk() a second time without a new decision is a no-op.
+        assertEquals(null, agent.talk())
     }
 
     @Test
     fun theConsoleRecordsOnlyWhenEnabled() = runBlocking {
         AiLog.enabled = false
         val backend = ScriptedBackend("""{"action": "raise", "amount": 99999}""", """{"say": "Yeehaw!"}""")
-        LlmAgent(backend, cowboy, houseBot, alwaysTalks = true).decide(context)
+        val agent1 = LlmAgent(backend, cowboy, houseBot, alwaysTalks = true)
+        agent1.decide(context)
+        agent1.talk()
         assertTrue(AiLog.entries.value.isEmpty())
 
         AiLog.enabled = true
         val backend2 = ScriptedBackend("""{"action": "raise", "amount": 99999}""", """{"say": "Yeehaw!"}""")
-        LlmAgent(backend2, cowboy, houseBot, alwaysTalks = true).decide(context)
+        val agent2 = LlmAgent(backend2, cowboy, houseBot, alwaysTalks = true)
+        agent2.decide(context)
+        agent2.talk()
         val kinds = AiLog.entries.value.map { it.kind }
         assertEquals(
-            listOf(AiLogKind.PROMPT, AiLogKind.GRAMMAR, AiLogKind.REPLY, AiLogKind.PROMPT, AiLogKind.GRAMMAR, AiLogKind.REPLY, AiLogKind.DECISION),
+            listOf(AiLogKind.PROMPT, AiLogKind.GRAMMAR, AiLogKind.REPLY, AiLogKind.DECISION, AiLogKind.PROMPT, AiLogKind.GRAMMAR, AiLogKind.REPLY),
             kinds,
         )
         val entries = AiLog.entries.value
         assertTrue(entries[0].body.contains("[system]") && entries[0].body.contains("[user]"))
         assertEquals(backend2.reply, entries[2].body)
         // Coerced: the console shows what the model asked for.
-        assertTrue(entries[6].title, entries[6].title.startsWith("RAISE 1060 (model said RAISE 99999)"))
+        assertTrue(entries[3].title, entries[3].title.startsWith("RAISE 1060 (model said RAISE 99999)"))
         AiLog.enabled = false
         assertTrue("switching off forgets", AiLog.entries.value.isEmpty())
     }
@@ -343,18 +370,21 @@ class TableTalkPromptTest {
             }
         }
         val bubble = mutableListOf<String>()
-        val reply = LlmAgent(diesOnTalk, cowboy, chatty, TableTalk(), alwaysTalks = true).decide(context) { bubble += it }
+        val agent = LlmAgent(diesOnTalk, cowboy, chatty, TableTalk(), alwaysTalks = true)
+        val reply = agent.decide(context) { bubble += it }
         assertFalse("House Bot must not override a completed decision", fallbackCalled)
         assertEquals(Decision.RaiseTo(120), reply.decision)
+        val say = agent.talk { bubble += it }
         // Up to its last whole word: the stream died, so "hush" may have been cut off.
         val kept = line.substringBeforeLast(' ')
-        assertEquals("the model's line is kept", kept, reply.say)
+        assertEquals("the model's line is kept", kept, say)
         assertTrue("streamed: $bubble", bubble.none { it == "House!" })
         assertEquals(kept, bubble.last())
     }
 
     @Test
     fun aTalkTimeoutKeepsTheModelsDecisionQuietly() = runBlocking {
+        AiLog.enabled = true
         var calls = 0
         val slowTalk = object : LlmBackend {
             override val isReady = true
@@ -375,10 +405,39 @@ class TableTalkPromptTest {
                 return AgentReply(Decision.Check, "House!")
             }
         }
-        val reply = LlmAgent(slowTalk, cowboy, fallback, TableTalk(), alwaysTalks = true, talkTimeoutMs = 50).decide(context)
+        val agent = LlmAgent(slowTalk, cowboy, fallback, TableTalk(), alwaysTalks = true, talkTimeoutMs = 50)
+        val reply = agent.decide(context)
         assertFalse("House Bot must not run when only talk timed out", fallbackCalled)
         assertEquals(Decision.RaiseTo(200), reply.decision)
-        assertEquals(null, reply.say)
+        assertEquals(null, agent.talk())
+        assertTrue("talk budget stop is not logged as an error", AiLog.entries.value.none { it.kind == AiLogKind.ERROR })
+    }
+
+    @Test
+    fun fixedAmountActionStopsEarlyWithoutGeneratingTheAmount() = runBlocking {
+        var stoppedEarly = false
+        val streaming = object : LlmBackend {
+            override val isReady = true
+            override suspend fun generate(
+                messages: List<ChatMessage>, grammar: String?, maxTokens: Int, temperature: Float, seed: Int, timeoutMs: Long,
+                onText: (String) -> Boolean,
+            ): String {
+                val pieces = listOf("{", "\"action\"", ": ", "\"check\"", ", ", "\"amount\"", ": ", "0", "}")
+                val sb = StringBuilder()
+                for (p in pieces) {
+                    sb.append(p)
+                    if (!onText(sb.toString())) {
+                        stoppedEarly = sb.toString() == """{"action": "check""""
+                        break
+                    }
+                }
+                return sb.toString()
+            }
+        }
+        val agent = LlmAgent(streaming, cowboy, houseBot, TableTalk(), alwaysTalks = true)
+        val reply = agent.decide(context)
+        assertEquals(Decision.Check, reply.decision)
+        assertTrue("stopped as soon as the fixed action word closed", stoppedEarly)
     }
 
     @Test

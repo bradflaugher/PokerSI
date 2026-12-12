@@ -94,14 +94,17 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
   so a small model can't talk itself out of it or time out on chatter, then
   clamped to a legal action by `LegalActions.coerce`. If the decision step
   fails or times out, `HouseBot` decides instead and the hand carries on.
-- **Fast enough to play.** Decision and table talk are separated: the model
-  always decides first with a short quiet prompt and stops the instant the
-  JSON closes. On turns when a character talks (`TalkPlan.speak`: more often
-  when spoken to or facing a bet), a short follow-up turn generates
-  `{"say": "..."}` under a shorter timeout, reusing the decision's KV cache
-  prefix in `pokersi-llm.h`; if table talk times out or fails, the model's
-  decision is still kept. Grammar resamples check the top-K logits before
-  scanning the full vocabulary. The system prompt is the same either way.
+- **Fast enough to play.** Decision and table talk are separated and
+  non-blocking: `LlmAgent.decide` always decides first with a short quiet
+  prompt, stops the instant a fixed-amount action closes (`fold`, `check`,
+  `call`, `allin`) or the JSON closes (`raise`, `discard`), and returns
+  immediately so the game never waits on chatter. Optional table talk
+  (`LlmAgent.talk`, `{"say": "..."}`) runs asynchronously in `GameController`
+  only while the engine is idle (while the human is thinking or between hands),
+  reusing the decision's KV cache prefix in `pokersi-llm.h`, and is cancelled
+  immediately the moment the human acts or the next bot needs the engine.
+  Grammar resamples check progressive top-K logit tiers (128, 1024, 8192)
+  before scanning the full vocabulary. The system prompt is the same either way.
   SETTINGS > FAST FOLD (on by default): once the player has folded, the
   rest of the hand plays out at once, each opponent's `HouseBot` deciding.
   While an opponent thinks, the player can tick an advance action

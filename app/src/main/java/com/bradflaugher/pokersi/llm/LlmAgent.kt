@@ -16,12 +16,14 @@ import kotlin.random.Random
 /**
  * A seat played by the local model as [persona]. Decisions and table talk are
  * separated into two grammar-constrained steps:
- *  1. Decision only (short, quiet prompt, no `say`), stopping as soon as the
- *     JSON object closes so the model never stalls on chatter.
- *  2. Optional table talk (only on talking turns), sent as a short follow-up
- *     turn that reuses the decision's KV cache, streaming to the speech bubble
- *     under a shorter timeout. If table talk times out or fails, the model's
- *     decision is kept.
+ *  1. [decide] runs the decision only (short, quiet prompt, no `say`),
+ *     stopping as soon as a fixed-amount action closes (fold/check/call/allin)
+ *     or the JSON object closes (raise/discard), and returns immediately so
+ *     the game never waits on chatter.
+ *  2. [talk] runs the optional table-talk follow-up (`{"say": "..."}`) only
+ *     when the caller has idle engine time (e.g. while the human thinks or
+ *     between hands), reusing the decision's KV cache and cancelling cleanly
+ *     the moment the next decision is needed.
  *
  * Anything that goes wrong during the decision step (no model, timeout, an
  * unusable reply) hands the decision to [fallback].
@@ -47,16 +49,29 @@ class LlmAgent(
     private val decisionMaxTokens: Int = 32,
     /** Token cap for the optional table-talk follow-up pass. */
     private val talkMaxTokens: Int = 48,
-    /** Shorter timeout for optional table talk: timing out here never drops the decision. */
-    private val talkTimeoutMs: Long = 8_000,
+    /** Safety budget for background table talk (runs only while idle and cancels on human input). */
+    private val talkTimeoutMs: Long = 12_000,
 ) : PlayerAgent {
     private val who = persona.name
 
     /** The kind of the last talk hint, so the next one differs. */
     @Volatile private var lastHintKind: String? = null
 
+    private data class PendingTalk(
+        val decisionMessages: List<ChatMessage>,
+        val decisionRaw: String,
+        val plan: TalkPlan,
+        val context: DecisionContext,
+        val decision: Decision,
+        val avoid: List<String>,
+    )
+
+    private val pendingLock = Any()
+    private var pendingTalk: PendingTalk? = null
+
     override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply {
         val start = now()
+        synchronized(pendingLock) { pendingTalk = null }
         if (!engine.isReady) return fallBack(context, onChatter, null, "no model")
 
         val plan = TalkPlan.make(context, persona, talk, random, lastHintKind, alwaysSpeak = alwaysTalks)
@@ -65,10 +80,16 @@ class LlmAgent(
         // Off-turn, the catchphrase counts as already said.
         val avoid = if (plan.catchphraseOk || persona.catchphrase.isBlank()) emptyList() else listOf(persona.catchphrase)
 
-        // Step 1: decision only (quiet prompt, compact grammar, stops on closing brace).
+        // Step 1: decision only (quiet prompt, compact grammar).
         val quietPlan = plan.copy(speak = false, catchphraseOk = false)
         val decisionMessages = PokerPrompt.build(context, persona, quietPlan)
         val decisionGrammar = PokerGrammar.forContext(context, speak = false)
+        // Fixed-amount actions (fold, check, call, allin) need no extra tokens once the action word closes.
+        val fixedAmounts = if (context.legal.discard == null) {
+            PokerGrammar.actionMenu(context).filter { it.range == null }.associate { it.word to it.amount }
+        } else {
+            emptyMap()
+        }
         AiLog.add(AiLogKind.PROMPT, who, { "hand ${context.handNumber}, ${context.street}: decision" }) {
             decisionMessages.joinToString("\n\n") { "[${it.role}]\n${it.content.trimEnd()}" }
         }
@@ -78,7 +99,7 @@ class LlmAgent(
         var firstTokenAt = 0L
         var tokens = 0
         var lastSoFar = ""
-        val decisionRaw = try {
+        val raw = try {
             engine.generate(
                 messages = decisionMessages,
                 grammar = decisionGrammar,
@@ -89,15 +110,17 @@ class LlmAgent(
             ) { soFar ->
                 tokens++
                 if (firstTokenAt == 0L) firstTokenAt = now()
-                lastSoFar = soFar
-                AiLog.update(replyId, body = soFar)
-                // Stop the moment the decision JSON closes: no extra decode for EOS.
-                !soFar.trimEnd().endsWith("}")
+                val completed = completeFixedAction(soFar, fixedAmounts)
+                lastSoFar = completed ?: soFar
+                AiLog.update(replyId, body = lastSoFar)
+                // Stop the moment a fixed-amount action or the full JSON closes.
+                completed == null && !soFar.trimEnd().endsWith("}")
             }
         } catch (e: TimeoutCancellationException) {
             AiLog.update(replyId, title = "timed out")
             // If the complete decision JSON already arrived before the timeout, keep it.
-            val salvaged = lastSoFar.takeIf { it.trimEnd().endsWith("}") }
+            val salvaged = (completeFixedAction(lastSoFar, fixedAmounts) ?: lastSoFar)
+                .takeIf { it.trimEnd().endsWith("}") }
             salvaged ?: return fallBack(context, onChatter, null, "timed out after ${timeoutMs / 1000} s", start, avoid, quiet = !plan.speak)
         } catch (e: CancellationException) {
             AiLog.update(replyId, title = "cancelled")
@@ -107,28 +130,36 @@ class LlmAgent(
             return fallBack(context, onChatter, null, "error: ${e.message}", start, avoid, quiet = !plan.speak)
         }
         val decisionEnd = now()
+        val decisionRaw = completeFixedAction(raw, fixedAmounts) ?: raw
         AiLog.update(replyId, title = "${decisionRaw.length} chars", body = decisionRaw)
 
         val decisionReply = LlmReply.parse(decisionRaw, context.legal, context.holeCards.size)
         val decision = decisionReply.decision
             ?: return fallBack(context, onChatter, null, "unusable reply: $decisionRaw", start, avoid, quiet = !plan.speak)
 
-        // Step 2: optional table talk, reusing the decision's KV cache. Never invalidates the decision.
-        var talkTiming: String? = null
-        val say = if (plan.speak) {
-            val (rawSay, tTiming) = generateTalk(decisionMessages, decisionRaw, plan, decision, avoid, onChatter)
-            talkTiming = tTiming
-            fresh(rawSay, decision, context, avoid)?.also(onChatter)
-        } else {
-            null
+        if (plan.speak) {
+            synchronized(pendingLock) {
+                pendingTalk = PendingTalk(decisionMessages, decisionRaw, plan, context, decision, avoid)
+            }
         }
 
         AiLog.add(AiLogKind.DECISION, who, {
             val coerced = if (decisionReply.parsed != null && decisionReply.parsed != decision) " (model said ${describe(decisionReply.parsed)})" else ""
-            val talkNote = talkTiming?.let { " + talk $it" }.orEmpty()
-            "${describe(decision)}$coerced · ${timing(start, firstTokenAt, decisionEnd, tokens)}$talkNote"
-        }) { say?.let { "say: \"$it\"" } ?: "say: (nothing)" }
-        return AgentReply(decision, say)
+            "${describe(decision)}$coerced · ${timing(start, firstTokenAt, decisionEnd, tokens)}"
+        }) { if (plan.speak) "say: (deferred until idle)" else "say: (quiet)" }
+        return AgentReply(decision, null)
+    }
+
+    /**
+     * Generates optional table talk for the most recent decision as a short
+     * follow-up turn, reusing the decision's KV cache. Runs only when called
+     * during idle time and stops cleanly when cancelled.
+     */
+    override suspend fun talk(onChatter: (String) -> Unit): String? {
+        val pending = synchronized(pendingLock) { pendingTalk.also { pendingTalk = null } } ?: return null
+        if (!engine.isReady || !talks()) return null
+        val (rawSay, _) = generateTalk(pending, onChatter)
+        return fresh(rawSay, pending.decision, pending.context, pending.avoid)?.also(onChatter)
     }
 
     /**
@@ -137,16 +168,14 @@ class LlmAgent(
      * timing summary for the debug console.
      */
     private suspend fun generateTalk(
-        decisionMessages: List<ChatMessage>,
-        decisionRaw: String,
-        plan: TalkPlan,
-        decision: Decision,
-        avoid: List<String>,
+        pending: PendingTalk,
         onChatter: (String) -> Unit,
     ): Pair<String?, String> {
         val talkStart = now()
-        val talkMessages = decisionMessages +
-            ChatMessage.assistant(decisionRaw) +
+        val plan = pending.plan
+        val avoid = pending.avoid
+        val talkMessages = pending.decisionMessages +
+            ChatMessage.assistant(pending.decisionRaw) +
             ChatMessage.user(PokerPrompt.talkFollowUp(persona, plan))
         val talkGrammar = PokerGrammar.talk()
         val talkTimeout = minOf(timeoutMs, talkTimeoutMs)
@@ -190,24 +219,21 @@ class LlmAgent(
             }
         } catch (e: TimeoutCancellationException) {
             val elapsed = now() - talkStart
-            AiLog.update(talkReplyId, title = "timed out")
-            AiLog.add(AiLogKind.ERROR, who, { "table talk timed out — keeping ${describe(decision)}" }) {
-                "after $elapsed ms (budget ${talkTimeout} ms)"
-            }
-            return shown to "${elapsed} ms (timed out)"
+            AiLog.update(talkReplyId, title = "stopped (${elapsed} ms)")
+            return shown to "${elapsed} ms (stopped)"
         } catch (e: CancellationException) {
-            AiLog.update(talkReplyId, title = "cancelled")
+            AiLog.update(talkReplyId, title = "interrupted")
             throw e
         } catch (e: Exception) {
             val elapsed = now() - talkStart
             AiLog.update(talkReplyId, title = "failed")
-            AiLog.add(AiLogKind.ERROR, who, { "table talk failed — keeping ${describe(decision)}" }) {
+            AiLog.add(AiLogKind.ERROR, who, { "table talk failed — keeping ${describe(pending.decision)}" }) {
                 "after $elapsed ms\n${e.message}"
             }
             return shown to "${elapsed} ms (failed)"
         }
         val talkEnd = now()
-        AiLog.update(talkReplyId, title = "${talkRaw.length} chars", body = talkRaw)
+        AiLog.update(talkReplyId, title = "${talkRaw.length} chars · ${timing(talkStart, firstTokenAt, talkEnd, tokens)}", body = talkRaw)
 
         // A say cut off by the token limit keeps only its whole words, as the bubble showed it.
         val parsedSay = if (sayClosed.containsMatchIn(talkRaw)) LlmReply.sayPrefix(talkRaw)?.takeIf { it.isNotEmpty() } else shown
@@ -264,6 +290,21 @@ class LlmAgent(
 
         /** A finished say field (the grammar allows no quotes inside it). */
         private val sayClosed = Regex(""""say"\s*:\s*"[^"]*"""")
+
+        /** Matches a closed action word in a betting decision before its fixed amount is generated. */
+        private val closedAction = Regex("""^\s*\{\s*"action"\s*:\s*"([a-z]+)"""")
+
+        /**
+         * Completes a fixed-amount betting decision (`fold`, `check`, `call`, `allin`)
+         * as soon as the action word closes, avoiding 7-10 deterministic tokens.
+         * Returns null when the JSON is already closed or the action needs an amount (`raise`).
+         */
+        internal fun completeFixedAction(soFar: String, fixedAmounts: Map<String, Int>): String? {
+            if (fixedAmounts.isEmpty() || soFar.trimEnd().endsWith("}")) return null
+            val word = closedAction.find(soFar)?.groupValues?.get(1) ?: return null
+            val amount = fixedAmounts[word] ?: return null
+            return """{"action": "$word", "amount": $amount}"""
+        }
 
         /** A decision in console words: "RAISE 120", "DISCARD 1 3". */
         fun describe(d: Decision): String = when (d) {

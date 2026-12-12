@@ -820,6 +820,99 @@ class GameControllerTest {
         assertTrue("all in: $me", me.allIn)
         c.stop()
     }
+
+    @Test
+    fun idleTableTalkStreamsWhileHumanThinksWithoutBlockingDecision() = runTest {
+        val talkGate = CompletableDeferred<String?>()
+        var talkStarted = false
+        val agent = object : PlayerAgent {
+            override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply =
+                AgentReply(if (context.legal.canCheck) Decision.Check else Decision.Call, null)
+
+            override suspend fun talk(onChatter: (String) -> Unit): String? {
+                talkStarted = true
+                onChatter("Nice chips")
+                return talkGate.await()
+            }
+        }
+        val c = controller(brains = brainsOf { _, _ -> agent })
+        c.startQuick(config(opponents = 1, seed = 7L))
+        // Advance until a bot has acted and it is the human's turn.
+        var guard = 0
+        while (guard++ < 20) {
+            runCurrent()
+            if (talkStarted && c.table.value.humanTurn != null) break
+            c.table.value.humanTurn?.let { c.act(if (it.legal.canCheck) Decision.Check else Decision.Call) }
+        }
+        assertTrue("idle talk started while human thinks", talkStarted)
+        assertNotNull("human turn is live before talk finishes", c.table.value.humanTurn)
+        assertEquals("streamed bubble shows while waiting", "Nice chips", c.table.value.opponents.first().chatter)
+        talkGate.complete("Nice chips, partner!")
+        runCurrent()
+        assertEquals("Nice chips, partner!", c.table.value.opponents.first().chatter)
+        assertTrue("recorded in TableTalk", c.talk.recent(5).any { it.text == "Nice chips, partner!" })
+        c.stop()
+    }
+
+    @Test
+    fun humanActionCancelsInFlightIdleTalkImmediately() = runTest {
+        var talkStarted = false
+        var talkCancelled = false
+        val agent = object : PlayerAgent {
+            override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply =
+                AgentReply(if (context.legal.canCheck) Decision.Check else Decision.Call, null)
+
+            override suspend fun talk(onChatter: (String) -> Unit): String? {
+                talkStarted = true
+                try {
+                    awaitCancellation()
+                } finally {
+                    talkCancelled = true
+                }
+            }
+        }
+        val c = controller(brains = brainsOf { _, _ -> agent })
+        c.startQuick(config(opponents = 1, seed = 7L))
+        var guard = 0
+        while (guard++ < 20) {
+            runCurrent()
+            if (talkStarted && c.table.value.humanTurn != null) break
+            c.table.value.humanTurn?.let { c.act(if (it.legal.canCheck) Decision.Check else Decision.Call) }
+        }
+        assertTrue("idle talk started", talkStarted)
+        assertFalse("not cancelled yet", talkCancelled)
+        val turn = c.table.value.humanTurn!!
+        c.act(if (turn.legal.canCheck) Decision.Check else Decision.Call)
+        runCurrent()
+        assertTrue("human action cancelled in-flight talk", talkCancelled)
+        c.stop()
+    }
+
+    @Test
+    fun botToBotTurnsNeverInvokeTalkBetweenBots() = runTest {
+        val talkSeats = mutableListOf<Int>()
+        val decideSeats = mutableListOf<Int>()
+        val c = controller(brains = brainsOf { seat, _ ->
+            object : PlayerAgent {
+                override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply {
+                    decideSeats += seat
+                    return AgentReply(if (context.legal.canCheck) Decision.Check else Decision.Call, null)
+                }
+
+                override suspend fun talk(onChatter: (String) -> Unit): String? {
+                    talkSeats += seat
+                    return "Hello from seat $seat"
+                }
+            }
+        })
+        c.startQuick(config(opponents = 3, seed = 11L))
+        // Play until at least 2 bots act consecutively before a human turn or hand over.
+        drive(c) { c.table.value.handNumber >= 2 && c.table.value.phase == TablePhase.HandOver }
+        // In every hand with 3 bots, bots act more times than idle talk runs (never between two bots).
+        assertTrue("many bot decisions ran: ${decideSeats.size}", decideSeats.size >= 4)
+        assertTrue("talk ran only on idle windows (${talkSeats.size} < ${decideSeats.size})", talkSeats.size < decideSeats.size)
+        c.stop()
+    }
 }
 
 class SecondPersonTest {
