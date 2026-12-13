@@ -88,6 +88,7 @@ README_SHOTS = {
     "draw": ("phone", "table_draw"),
     "showdown": ("phone", "table_showdown"),
     "tour-table": ("phone", "run_table"),
+    "raise": ("phone", "run_table_raise"),
     "tour": ("phone", "run_choose"),
     "models": ("phone", "models"),
     "stats": ("phone", "stats_chart"),
