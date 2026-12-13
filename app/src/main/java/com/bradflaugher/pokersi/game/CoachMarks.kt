@@ -8,7 +8,7 @@ import com.bradflaugher.pokersi.engine.isDraw
  */
 enum class Coach(val text: String) {
     /** The raise panel is open: slider, steps, shortcuts. */
-    Raise("Drag the slider or tap - and + to pick an amount. 1/2 POT, POT and ALL IN are shortcuts. Then tap RAISE."),
+    Raise("Pick a size with -, +, the slider, or the pot shortcuts. Then tap the bottom button to bet."),
 
     /** A draw: tap cards to hold them. */
     Hold("Tap the cards you want to keep: they say HELD. DRAW swaps the rest for new ones."),
@@ -50,8 +50,7 @@ object CoachMarks {
         when {
             turn != null && turn.isDiscard -> add(if (table.variant.isDraw) Coach.Hold else Coach.Toss)
             turn != null -> {
-                if (raising) add(Coach.Raise)
-                add(Coach.YourTurn)
+                if (raising) add(Coach.Raise) else add(Coach.YourTurn)
             }
             table.phase == TablePhase.HandOver && table.banner != null -> add(Coach.HandOver)
             table.phase == TablePhase.Playing && table.human?.folded != true -> {

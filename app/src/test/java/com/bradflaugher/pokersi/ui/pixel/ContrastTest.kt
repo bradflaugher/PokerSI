@@ -76,6 +76,11 @@ class ContrastTest {
             .forEach { assertContrast("white tag on $it", p.white, it) }
         assertContrast("yellow tag on sign red", p.yellow, p.signRed)
         assertContrast("raise tag", p.ink, p.gold)
+        // Compact card chips in RaiseHandSummary (Default and High Contrast).
+        for (pal in listOf(PixelPalette.Default, PixelPalette.HighContrast)) {
+            assertContrast("red suit chip on cream", pal.suitRedDark, pal.cardCream)
+            assertContrast("black suit chip on cream", pal.ink, pal.cardCream)
+        }
     }
 
     @Test

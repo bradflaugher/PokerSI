@@ -388,6 +388,7 @@ object ScreenshotScenes {
         }
     } + listOf(
         Scene("table_coach") { PixelTheme { TableScreen(holdemMidHand(), TableCallbacks(), coach = Coach.YourTurn) } },
+        Scene("run_table_raise") { PixelTheme { TableScreen(holdemMidHand(), TableCallbacks(), run = RunUiState(tourRun(), RunScreen.Table), initialRaising = true) } },
         Scene("table_coach_hold") { PixelTheme { TableScreen(drawWithHolds(), TableCallbacks(), coach = Coach.Hold) } },
         Scene("table_preaction") { PixelTheme { TableScreen(holdemWaiting(), TableCallbacks()) } },
         Scene("table_preaction_bet") {

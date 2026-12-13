@@ -20,7 +20,8 @@ class CoachMarksTest {
 
     @Test
     fun theRaisePanelComesFirstWhileOpen() {
-        assertEquals(listOf(Coach.Raise, Coach.YourTurn), CoachMarks.forTable(betting, raising = true))
+        // YourTurn is deferred while the raise sheet is open so it cannot cover the sheet.
+        assertEquals(listOf(Coach.Raise), CoachMarks.forTable(betting, raising = true))
         // Once YOUR MOVE has been seen, opening the raise panel brings its own hint.
         assertEquals(Coach.Raise, CoachMarks.next(CoachMarks.forTable(betting, raising = true), setOf(Coach.YourTurn)))
     }
