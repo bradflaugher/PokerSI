@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "ggml-backend.h"
 #include "llama.h"
 #include "common.h"
 #include "chat.h"
@@ -38,6 +39,9 @@ namespace pokersi {
 struct Engine {
     llama_model *model = nullptr;
     llama_context *ctx = nullptr;
+    ggml_threadpool *tp_gen = nullptr;
+    ggml_threadpool *tp_batch = nullptr;
+    decltype(ggml_threadpool_free) *tp_free = nullptr;
     common_chat_templates_ptr templates;
     std::vector<llama_token> cached_tokens;  // tokens currently in sequence 0 of the KV cache
     std::atomic<bool> cancelled{false};
@@ -91,12 +95,17 @@ inline Engine *load(const std::string &path, int n_threads, int n_ctx) {
         POKERSI_LOGE("could not load model %s", path.c_str());
         return nullptr;
     }
+    const int n_threads_batch = std::max(1, n_threads);
+    // Single-token decode is memory-bandwidth bound on mobile: 2 persistent
+    // threads stay on the fastest big/prime cores, avoid dragging in throttled
+    // little cores, and cut barrier contention and heat in half.
+    const int n_threads_gen = std::max(1, std::min(n_threads_batch, 2));
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(n_ctx);
     cparams.n_batch = static_cast<uint32_t>(std::min(n_ctx, 1024));
     cparams.n_ubatch = 512;
-    cparams.n_threads = n_threads;
-    cparams.n_threads_batch = n_threads;
+    cparams.n_threads = n_threads_gen;
+    cparams.n_threads_batch = n_threads_batch;
     llama_context *ctx = llama_init_from_model(model, cparams);
     if (ctx == nullptr) {
         POKERSI_LOGE("could not create a context for %s", path.c_str());
@@ -107,19 +116,69 @@ inline Engine *load(const std::string &path, int n_threads, int n_ctx) {
     engine->model = model;
     engine->ctx = ctx;
     engine->templates = init_templates(model);
+
+    // Attach persistent poll=0 threadpools so llama_decode never spawns/joins
+    // disposable pthreads per token or busy-spins at barriers (poll=50 causes
+    // severe big.LITTLE barrier livelock and thermal spikes on Android).
+    if (auto *cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
+        auto *reg = ggml_backend_dev_backend_reg(cpu_dev);
+        auto *tp_new = reinterpret_cast<decltype(ggml_threadpool_new) *>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new"));
+        auto *tp_free = reinterpret_cast<decltype(ggml_threadpool_free) *>(
+            ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free"));
+        if (tp_new != nullptr && tp_free != nullptr) {
+            engine->tp_free = tp_free;
+            ggml_threadpool_params p_gen = ggml_threadpool_params_default(n_threads_gen);
+            p_gen.poll = 0;
+            p_gen.paused = false;
+            engine->tp_gen = tp_new(&p_gen);
+            if (n_threads_batch == n_threads_gen) {
+                engine->tp_batch = engine->tp_gen;
+            } else {
+                ggml_threadpool_params p_batch = ggml_threadpool_params_default(n_threads_batch);
+                p_batch.poll = 0;
+                p_batch.paused = false;
+                engine->tp_batch = tp_new(&p_batch);
+            }
+            if (engine->tp_gen != nullptr && engine->tp_batch != nullptr) {
+                llama_attach_threadpool(ctx, engine->tp_gen, engine->tp_batch);
+            } else {
+                if (engine->tp_batch != nullptr && engine->tp_batch != engine->tp_gen) tp_free(engine->tp_batch);
+                if (engine->tp_gen != nullptr) tp_free(engine->tp_gen);
+                engine->tp_gen = nullptr;
+                engine->tp_batch = nullptr;
+            }
+        }
+    }
+
     // cancel() must also stop a llama_decode that is already running: on a slow
     // phone one prompt batch can take many seconds. ggml checks this between
     // graph nodes and llama_decode then returns an error.
     llama_set_abort_callback(
         ctx, [](void *data) { return static_cast<Engine *>(data)->cancelled.load(); }, engine);
-    POKERSI_LOGI("loaded %s", path.c_str());
+    POKERSI_LOGI("loaded %s (threads: gen=%d, batch=%d, poll=0)", path.c_str(), n_threads_gen, n_threads_batch);
     return engine;
 }
 
 inline void free_engine(Engine *engine) {
     if (engine == nullptr) return;
     engine->templates.reset();
-    if (engine->ctx) llama_free(engine->ctx);
+    if (engine->ctx) {
+        if (engine->tp_gen != nullptr || engine->tp_batch != nullptr) {
+            llama_detach_threadpool(engine->ctx);
+            if (engine->tp_free != nullptr) {
+                if (engine->tp_batch != nullptr && engine->tp_batch != engine->tp_gen) {
+                    engine->tp_free(engine->tp_batch);
+                }
+                if (engine->tp_gen != nullptr) {
+                    engine->tp_free(engine->tp_gen);
+                }
+            }
+            engine->tp_gen = nullptr;
+            engine->tp_batch = nullptr;
+        }
+        llama_free(engine->ctx);
+    }
     if (engine->model) llama_model_free(engine->model);
     delete engine;
 }

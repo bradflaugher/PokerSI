@@ -50,11 +50,18 @@ object PokerGrammar {
         }
     }
 
-    /** Grammar for a betting decision; without [speak], the reply has no say. */
+    /**
+     * Grammar for a betting decision; without [speak], the reply has no say.
+     * Raise amounts allow any positive integer (`[1-9] [0-9]*`) rather than a
+     * multi-branch digit range automaton: [LlmReply.parse] clamps amounts to
+     * `min..max` via [LegalActions.coerce], and avoiding range automata prevents
+     * small models from trapping on an out-of-range digit prefix and triggering
+     * slow grammar resamples.
+     */
     fun betting(menu: List<ActionOption>, speak: Boolean = true): String {
         val actions = menu.joinToString(" | ") { option ->
             val head = "\"\\\"${option.word}\\\", \\\"amount\\\": "
-            if (option.range != null) "$head\" ${intRange(option.range.first, option.range.last)}"
+            if (option.range != null) "$head\" [1-9] [0-9]*"
             else "$head${option.amount}\""
         }
         val lines = mutableListOf(

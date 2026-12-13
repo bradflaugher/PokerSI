@@ -118,9 +118,13 @@ class LlmAgent(
             }
         } catch (e: TimeoutCancellationException) {
             AiLog.update(replyId, title = "timed out")
-            // If the complete decision JSON already arrived before the timeout, keep it.
-            val salvaged = (completeFixedAction(lastSoFar, fixedAmounts) ?: lastSoFar)
-                .takeIf { it.trimEnd().endsWith("}") }
+            // If a complete decision JSON (or a parseable betting decision like a partial raise)
+            // already arrived before the timeout, salvage it rather than falling back to House Bot.
+            val candidate = completeFixedAction(lastSoFar, fixedAmounts) ?: lastSoFar
+            val salvaged = candidate.takeIf {
+                it.trimEnd().endsWith("}") ||
+                    (context.legal.discard == null && LlmReply.parse(it, context.legal, context.holeCards.size).decision != null)
+            }
             salvaged ?: return fallBack(context, onChatter, null, "timed out after ${timeoutMs / 1000} s", start, avoid, quiet = !plan.speak)
         } catch (e: CancellationException) {
             AiLog.update(replyId, title = "cancelled")
