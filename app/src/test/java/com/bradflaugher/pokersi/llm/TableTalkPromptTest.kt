@@ -504,4 +504,22 @@ class TableTalkPromptTest {
         assertEquals(Decision.RaiseTo(150), reply.decision)
         assertEquals(null, reply.say)
     }
+
+    @Test
+    fun aPartialRaiseDecisionStreamedBeforeTimeoutIsSalvagedAndCoerced() = runBlocking {
+        val partialTimeout = object : LlmBackend {
+            override val isReady = true
+            override suspend fun generate(
+                messages: List<ChatMessage>, grammar: String?, maxTokens: Int, temperature: Float, seed: Int, timeoutMs: Long,
+                onText: (String) -> Boolean,
+            ): String {
+                onText("""{"action": "raise", "amount": 11""")
+                kotlinx.coroutines.withTimeout(1) { kotlinx.coroutines.delay(100) }
+                return ""
+            }
+        }
+        val reply = LlmAgent(partialTimeout, cowboy, houseBot, TableTalk(), alwaysTalks = false, talks = { false }).decide(context)
+        assertEquals(Decision.RaiseTo(context.legal.minRaiseTo!!), reply.decision)
+        assertEquals(null, reply.say)
+    }
 }
