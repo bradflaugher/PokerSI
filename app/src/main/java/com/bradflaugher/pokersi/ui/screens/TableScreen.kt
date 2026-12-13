@@ -29,6 +29,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
@@ -992,17 +993,52 @@ internal fun raisePresets(turn: HumanTurn): List<RaisePreset> {
     )
 }
 
+/** How big [amount] is relative to the pot after calling (e.g. "<0.1x POT", "0.5x POT", "1.0x POT"). */
+internal fun potMultipleLabel(amount: Int, turn: HumanTurn): String {
+    val base = (turn.pot + turn.legal.toCall).coerceAtLeast(1)
+    val raiseOverCall = (amount - turn.betThisRound - turn.legal.toCall).coerceAtLeast(0)
+    val tenths = ((raiseOverCall * 10f) / base).roundToInt()
+    return if (tenths < 1) "<0.1x POT" else "${tenths / 10}.${tenths % 10}x POT"
+}
+
+/** One-line live context under the raise LED: what the bet adds, its pot multiple, or full-stack all-in. */
+internal fun raiseContextLine(amount: Int, turn: HumanTurn, isAllIn: Boolean): String {
+    val min = turn.legal.minRaiseTo ?: amount
+    val max = turn.legal.maxRaiseTo ?: amount
+    val adds = (amount - turn.betThisRound).coerceAtLeast(0)
+    return when {
+        isAllIn && turn.betThisRound > 0 -> "ALL IN · ADDS +${formatChips(adds)}"
+        isAllIn -> "ALL IN · FULL STACK"
+        turn.betThisRound > 0 -> "ADDS +${formatChips(adds)} · MIN ${formatChips(min)} · MAX ${formatChips(max)}"
+        turn.pot > 0 -> "${potMultipleLabel(amount, turn)} · MIN ${formatChips(min)} · MAX ${formatChips(max)}"
+        else -> "MIN ${formatChips(min)} · MAX ${formatChips(max)}"
+    }
+}
+
 /**
  * Turns a slider position [fraction] (0..1) into a clean raise amount in
  * [min]..[max], snapped to [step] increments while keeping the endpoints exact
  * (and letting the right 2% snap cleanly to [max]).
  */
-internal fun sliderAmount(fraction: Float, min: Int, max: Int, step: Int): Int {
+internal fun sliderAmount(
+    fraction: Float,
+    min: Int,
+    max: Int,
+    step: Int,
+    snapTargets: List<Int> = emptyList(),
+): Int {
     if (max <= min) return min
     val f = fraction.coerceIn(0f, 1f)
     if (f <= 0f) return min
     if (f >= 0.98f) return max
     val span = max - min
+    // Snap cleanly to preset notches (e.g. 1/2 POT, POT) when tapping/dragging onto a notch mark.
+    val nearTarget = snapTargets
+        .filter { it in (min + 1) until max }
+        .minByOrNull { kotlin.math.abs(f - (it - min).toFloat() / span) }
+    if (nearTarget != null && kotlin.math.abs(f - (nearTarget - min).toFloat() / span) <= 0.025f) {
+        return nearTarget
+    }
     val raw = min + (span * f).roundToInt()
     val s = step.coerceAtLeast(1)
     val snapped = if (span <= s) raw else ((raw + s / 2) / s) * s
@@ -1139,21 +1175,28 @@ private fun RaisePanel(
     onConfirm: () -> Unit,
 ) {
     val p = PixelTheme.palette
+    val haptic = LocalHapticFeedback.current
+    val player = LocalSoundPlayer.current
+    val lastTickMs = remember { mutableLongStateOf(0L) }
+    val lastSliderAmount = remember { mutableIntStateOf(amount) }
+    lastSliderAmount.intValue = amount
     val legal = turn.legal
     val min = legal.minRaiseTo ?: return
     val max = legal.maxRaiseTo ?: return
     val step = turn.bigBlind.coerceAtLeast(1)
     val presets = raisePresets(turn)
+    val snapTargets = presets.mapNotNull { preset ->
+        preset.amount.takeIf { it in (min + 1) until max }
+    }.distinct()
+    val notches = if (max > min) {
+        snapTargets.map { (it - min).toFloat() / (max - min) }
+    } else emptyList()
     val ledLabel = when {
         isAllIn -> "ALL IN"
         isOpeningBet -> "BET"
         else -> "RAISE TO"
     }
-    val rangeNote = if (isAllIn) {
-        "ALL IN — FULL STACK"
-    } else {
-        "MIN ${formatChips(min)}  ·  MAX ${formatChips(max)}"
-    }
+    val rangeNote = raiseContextLine(amount, turn, isAllIn)
     val confirmLabel = when {
         isAllIn -> "ALL IN ${formatChips(amount)}"
         isOpeningBet -> "BET ${formatChips(amount)}"
@@ -1185,8 +1228,22 @@ private fun RaisePanel(
         VGap(PixelSpacing.S)
         PixelSlider(
             fraction = if (max > min) (amount - min).toFloat() / (max - min) else 1f,
-            onFraction = { f -> onAmount(sliderAmount(f, min, max, step)) },
+            onFraction = { f ->
+                val next = sliderAmount(f, min, max, step, snapTargets)
+                if (next != lastSliderAmount.intValue) {
+                    lastSliderAmount.intValue = next
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastTickMs.longValue >= SLIDER_TICK_MS) {
+                        lastTickMs.longValue = now
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        player.play(Sfx.Blip)
+                    }
+                }
+                onAmount(next)
+            },
             modifier = Modifier.fillMaxWidth(),
+            notches = notches,
+            fillColor = if (isAllIn) p.signRed else p.green,
         )
         VGap(PixelSpacing.S)
         Row(horizontalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
@@ -1269,11 +1326,20 @@ private fun RaiseHandSummary(state: TableUiState, turn: HumanTurn) {
     }
 }
 
-/** A chunky pixel slider: drag or tap anywhere on the track. */
+private const val SLIDER_TICK_MS = 45L
+
+/** A chunky pixel slider: drag or tap anywhere on the track, with optional preset [notches]. */
 @Composable
-fun PixelSlider(fraction: Float, onFraction: (Float) -> Unit, modifier: Modifier = Modifier) {
+fun PixelSlider(
+    fraction: Float,
+    onFraction: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    notches: List<Float> = emptyList(),
+    fillColor: Color = PixelTheme.palette.green,
+) {
     val p = PixelTheme.palette
     val unit = LocalPixelUnit.current
+    val currentOnFraction by rememberUpdatedState(onFraction)
     Canvas(
         modifier
             // A 48dp touch target around the 30dp track and knob.
@@ -1282,12 +1348,16 @@ fun PixelSlider(fraction: Float, onFraction: (Float) -> Unit, modifier: Modifier
                 contentDescription = "Raise amount"
                 progressBarRangeInfo = ProgressBarRangeInfo(fraction.coerceIn(0f, 1f), 0f..1f)
                 setProgress { f ->
-                    onFraction(f.coerceIn(0f, 1f))
+                    currentOnFraction(f.coerceIn(0f, 1f))
                     true
                 }
             }
-            .pointerInput(Unit) {
-                fun report(x: Float) = onFraction((x / size.width).coerceIn(0f, 1f))
+            .pointerInput(unit) {
+                val knobW = (unit * 7).toFloat()
+                fun report(x: Float) {
+                    val travel = (size.width - knobW).coerceAtLeast(1f)
+                    currentOnFraction(((x - knobW / 2f) / travel).coerceIn(0f, 1f))
+                }
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     report(down.position.x)
@@ -1306,7 +1376,12 @@ fun PixelSlider(fraction: Float, onFraction: (Float) -> Unit, modifier: Modifier
         pxBox(0, ty, w, trackH, unit, p.ink, p.inkSoft)
         val knobW = unit * 7
         val x = ((w - knobW) * fraction.coerceIn(0f, 1f)).toInt()
-        pxRect(unit, ty + unit, x + knobW / 2, trackH - 2 * unit, p.green)
+        pxRect(unit, ty + unit, x + knobW / 2, trackH - 2 * unit, fillColor)
+        // Preset notch marks along the track (1/2 POT, POT) so sizing landmarks are visible at a glance.
+        notches.forEach { n ->
+            val nx = ((w - knobW) * n.coerceIn(0f, 1f)).toInt() + knobW / 2
+            pxRect(nx, ty - unit, unit, trackH + 2 * unit, p.cardCream.copy(alpha = 0.75f))
+        }
         pxBox(x, top, knobW, h, unit, p.ink, p.yellow)
         pxRect(x + unit, top + unit, knobW - 2 * unit, unit, Color.White)
         pxRect(x + unit * 3, top + unit * 3, unit, h - unit * 6, p.goldDark)

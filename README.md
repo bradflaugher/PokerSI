@@ -42,7 +42,7 @@ download a model.
   <tr>
     <td align="center"><img src="docs/screenshots/tour.png" alt="Poker Tour: choose your next table"><p><em><b>Poker Tour</b> — pick your next table: low stakes or high stakes</em></p></td>
     <td align="center"><img src="docs/screenshots/stats.png" alt="Stats: a 13 by 13 chart of how often you played each Hold'em starting hand"><p><em><b>Stats</b> — how often you played every Hold'em hand</em></p></td>
-    <td></td>
+    <td align="center"><img src="docs/screenshots/raise.png" alt="Raise sheet with hole cards, pot and stack summary, slider with pot notches, 1/2 POT, POT and ALL IN presets, and a single confirm button"><p><em><b>Raise sheet</b> — slider with pot notches, live pot multiple / added chips, presets, and one confirm button</em></p></td>
   </tr>
 </table>
 

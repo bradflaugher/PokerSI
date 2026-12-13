@@ -100,6 +100,39 @@ class TableBettingUxTest {
         assertEquals(128, sliderAmount(0.5f, 126, 130, 50))
         assertEquals(129, sliderAmount(0.97f, 126, 130, 50))
         assertEquals(130, sliderAmount(0.98f, 126, 130, 50))
+        // Tapping onto a preset notch selects the exact preset amount (e.g. 445, not 460).
+        val halfFrac = (445 - 320).toFloat() / (1400 - 320)
+        assertEquals(445, sliderAmount(halfFrac, 320, 1400, 20, snapTargets = listOf(445, 730)))
+    }
+
+    @Test
+    fun raiseContextLineShowsPotMultipleAddsAndAllIn() {
+        val facingBet = HumanTurn(
+            legal = LegalActions(canFold = true, canCheck = false, toCall = 160, minRaiseTo = 320, maxRaiseTo = 1400),
+            pot = 410,
+            bigBlind = 20,
+            betThisRound = 0,
+            stack = 1400,
+        )
+        assertEquals("0.5x POT", potMultipleLabel(raiseFor(0.5f, facingBet), facingBet))
+        assertEquals("1.0x POT", potMultipleLabel(raiseFor(1f, facingBet), facingBet))
+        assertEquals("0.5x POT · MIN 320 · MAX 1,400", raiseContextLine(raiseFor(0.5f, facingBet), facingBet, isAllIn = false))
+        assertEquals("ALL IN · FULL STACK", raiseContextLine(1400, facingBet, isAllIn = true))
+
+        // Tiny opening bet into a huge pot shows "<0.1x POT" rather than rounding up to "0.1x POT".
+        val tinyBet = HumanTurn(
+            legal = LegalActions(canFold = false, canCheck = true, toCall = 0, minRaiseTo = 20, maxRaiseTo = 1000),
+            pot = 1000,
+            bigBlind = 20,
+            betThisRound = 0,
+            stack = 1000,
+        )
+        assertEquals("<0.1x POT", potMultipleLabel(20, tinyBet))
+
+        // Player already posted 20 (big blind) this street: show how much more is added.
+        val fromBlind = facingBet.copy(betThisRound = 20, stack = 1380)
+        assertEquals("ADDS +300 · MIN 320 · MAX 1,400", raiseContextLine(320, fromBlind, isAllIn = false))
+        assertEquals("ALL IN · ADDS +1,380", raiseContextLine(1400, fromBlind, isAllIn = true))
     }
 
     // ---------------------------------------------------------------- Tour mode small phone + 5 opponents
