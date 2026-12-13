@@ -1,6 +1,10 @@
 package com.bradflaugher.pokersi.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +21,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -177,9 +184,17 @@ data class TableMetrics(
     val handCard: Dp,
 )
 
-fun tableMetrics(width: Dp, height: Dp, opponents: Int, holeCards: Int, hasBoard: Boolean = true): TableMetrics {
+fun tableMetrics(
+    width: Dp,
+    height: Dp,
+    opponents: Int,
+    holeCards: Int,
+    hasBoard: Boolean = true,
+    hasRunHud: Boolean = false,
+): TableMetrics {
     val wide = width > height * 1.15f
     val big = width >= 600.dp && height >= 600.dp
+    val effectiveH = if (!wide && hasRunHud) (height - 76.dp).coerceAtLeast(360.dp) else height
     val area = if (wide) width * 0.58f else width
     val perRow = when {
         opponents <= 3 -> opponents.coerceAtLeast(1)
@@ -189,20 +204,29 @@ fun tableMetrics(width: Dp, height: Dp, opponents: Int, holeCards: Int, hasBoard
     }
     val cards = holeCards.coerceAtLeast(2)
     val handW = if (wide) width * 0.42f else width
-    val boardCard = min((area - 36.dp) / 5 - 6.dp, height * (if (wide) 0.2f else 0.14f) / 1.4f)
+    val boardCard = min((area - 36.dp) / 5 - 6.dp, effectiveH * (if (wide) 0.2f else 0.14f) / 1.4f)
     val rows = (opponents + perRow - 1) / perRow.coerceAtLeast(1)
     val share = when {
         wide -> 0.3f
         rows <= 1 || !hasBoard -> 0.2f
         else -> 0.17f
     }
-    val handCard = min((handW - 28.dp - 3.dp * (cards - 1)) / cards, height * share / 1.4f)
+    val compact = !wide && effectiveH < 600.dp && rows > 1
+    val handCard = min((handW - 28.dp - 3.dp * (cards - 1)) / cards, effectiveH * share / 1.4f)
     return TableMetrics(
         wide = wide,
         big = big,
         seatsPerRow = perRow,
-        avatar = if (big) 60.dp else 40.dp,
-        seatCard = if (big) 50.dp else 35.dp,
+        avatar = when {
+            big -> 60.dp
+            compact -> 32.dp
+            else -> 40.dp
+        },
+        seatCard = when {
+            big -> 50.dp
+            compact -> 28.dp
+            else -> 35.dp
+        },
         boardCard = boardCard,
         handCard = handCard,
     )
@@ -221,22 +245,50 @@ fun TableScreen(
     run: RunUiState? = null,
     /** The one-time hint to show ([CoachLayer]), if any. */
     coach: Coach? = null,
+    /** Start with the raise sheet open (screenshots and tests). */
+    initialRaising: Boolean = false,
 ) {
+    val turn = state.humanTurn
+    val bar = when {
+        turn != null && turn.isDiscard -> Bar.Discard
+        turn != null -> Bar.Betting
+        state.phase == TablePhase.Playing || state.phase == TablePhase.Idle -> Bar.Waiting
+        else -> Bar.Over
+    }
+    val canOpenRaise = turn != null && !turn.isDiscard &&
+        turn.legal.minRaiseTo != null && turn.legal.maxRaiseTo != null &&
+        turn.legal.minRaiseTo != turn.legal.maxRaiseTo
+    var raising by remember(state.handNumber, state.street, turn?.legal) { mutableStateOf(initialRaising && canOpenRaise) }
+    if (!canOpenRaise && raising) raising = false
+    // A new waiting row or opening/closing the raise sheet re-arms the tap guard so a second tap can't submit or fold.
+    val armed = rememberArmed(bar, turn, raising, state.handNumber, state.street, state.preAction?.revision, state.preAction?.options)
+    val guarded = remember(callbacks, armed) { callbacks.guarded { armed.value } }
+    YourTurnBuzz(turn != null, state.phase == TablePhase.Playing)
+    val onRaising by rememberUpdatedState(callbacks.onRaising)
+    DisposableEffect(raising) {
+        onRaising(raising)
+        onDispose { if (raising) onRaising(false) }
+    }
+    BackHandler(enabled = raising) { raising = false }
+
     ArcadeScreen(modifier, isTable = true) {
         BoxWithConstraints(Modifier.fillMaxSize().shake(state.celebrate.takeIf { it > 0 }, strength = 10.dp)) {
             val m = tableMetrics(
                 maxWidth, maxHeight, state.opponents.size,
                 state.human?.cards?.size ?: state.variant.holeCards, state.variant.hasBoard,
+                hasRunHud = run != null,
             )
             // Where things landed (relative to this box), for the bubbles and the banner.
             val spots = remember { mutableStateMapOf<Int, Rect>() }
             val screenWidth = maxWidth
             val origin = remember { mutableStateOf(Offset.Zero) }
-            val roomForOdds = !state.variant.hasBoard && (m.wide || state.opponents.size <= m.seatsPerRow || maxHeight > 860.dp)
+            val roomForOdds = !state.variant.hasBoard && (
+                m.wide || (maxHeight > (if (run != null) 760.dp else 680.dp) && (state.opponents.size <= m.seatsPerRow || maxHeight > 860.dp))
+                )
             Box(Modifier.fillMaxSize().onGloballyPositioned { origin.value = it.positionInRoot() }) {
                 val track = { key: Int -> Modifier.onGloballyPositioned { c -> spots[key] = Rect(c.positionInRoot() - origin.value, c.size.toSize()) } }
                 if (m.wide) {
-                    Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxSize().modalBehind(raising).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1.4f).fillMaxHeight()) {
                             TableHeader(state, callbacks, consoleSlot = false, track)
                             if (run != null) RunHud(run, Modifier.padding(bottom = 6.dp))
@@ -250,24 +302,44 @@ fun TableScreen(
                             if (callbacks.consoleSlot) Spacer(Modifier.height(CONSOLE_SLOT + 4.dp))
                             LogPanel(state, Modifier.weight(1f).padding(top = 8.dp))
                             HumanArea(state, m, callbacks, track(SPOT_HUMAN))
-                            ActionArea(state, callbacks, run)
+                            ActionArea(state, bar, guarded, run, raising = raising, onOpenRaise = { raising = true })
                         }
                     }
                 } else {
-                    Column(Modifier.fillMaxSize().padding(horizontal = 8.dp).padding(bottom = 6.dp)) {
+                    Column(Modifier.fillMaxSize().modalBehind(raising).padding(horizontal = 8.dp).padding(bottom = 6.dp)) {
                         TableHeader(state, callbacks, consoleSlot = callbacks.consoleSlot, track)
                         if (run != null) RunHud(run, Modifier.padding(bottom = 6.dp))
-                        OpponentsArea(state, m, track, track(SPOT_OPPONENTS))
-                        Spacer(Modifier.weight(1f))
-                        BoardArea(state, m, roomForOdds, track(SPOT_BOARD))
-                        Spacer(Modifier.weight(1.3f))
+                        // Opponents sit in the flexible slot so board, pot, player cards, and action buttons are always measured first and never clipped.
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            OpponentsArea(state, m, track, track(SPOT_OPPONENTS))
+                        }
+                        BoardArea(state, m, roomForOdds, track(SPOT_BOARD).padding(vertical = 4.dp))
                         HumanArea(state, m, callbacks, track(SPOT_HUMAN))
-                        ActionArea(state, callbacks, run)
+                        ActionArea(state, bar, guarded, run, raising = raising, onOpenRaise = { raising = true })
                     }
                 }
                 TableAnnouncer(state)
                 BubbleLayer(state, spots, compact = !m.big, wide = m.wide)
                 BannerLayer(state, screenWidth, spots, m.wide)
+                if (raising && turn != null) {
+                    RaiseOverlay(
+                        state = state,
+                        turn = turn,
+                        wide = m.wide,
+                        maxPanelWidth = if (m.wide) min(420.dp, screenWidth * 0.44f) else 460.dp,
+                        onCancel = { raising = false },
+                        onConfirm = { decision ->
+                            if (guarded.isArmed()) {
+                                raising = false
+                                guarded.onAct(decision)
+                            }
+                        },
+                        trackPanel = track(SPOT_RAISE),
+                    )
+                }
                 CoachLayer(coach, spots, m.wide)
                 ConfettiBurst(state.celebrate.takeIf { it > 0 && state.banner?.humanWon == true }, Modifier.fillMaxSize().zIndex(5f))
             }
@@ -279,6 +351,7 @@ internal const val SPOT_BOARD = -1
 internal const val SPOT_HUMAN = -2
 internal const val SPOT_PAUSE = -3
 internal const val SPOT_OPPONENTS = -4
+internal const val SPOT_RAISE = -5
 
 // ---------------------------------------------------------------- header
 
@@ -739,22 +812,18 @@ private fun HumanArea(state: TableUiState, m: TableMetrics, callbacks: TableCall
 private enum class Bar { Discard, Betting, Waiting, Over }
 
 @Composable
-private fun ActionArea(state: TableUiState, callbacks: TableCallbacks, run: RunUiState?) {
-    val turn = state.humanTurn
-    val bar = when {
-        turn != null && turn.isDiscard -> Bar.Discard
-        turn != null -> Bar.Betting
-        state.phase == TablePhase.Playing || state.phase == TablePhase.Idle -> Bar.Waiting
-        else -> Bar.Over
-    }
-    // A new waiting row (you just acted, or the options changed) re-arms the guard too.
-    val armed = rememberArmed(bar, turn, state.handNumber, state.street, state.preAction?.revision, state.preAction?.options)
-    val guarded = remember(callbacks) { callbacks.guarded { armed.value } }
-    YourTurnBuzz(turn != null, state.phase == TablePhase.Playing)
+private fun ActionArea(
+    state: TableUiState,
+    bar: Bar,
+    guarded: TableCallbacks,
+    run: RunUiState?,
+    raising: Boolean,
+    onOpenRaise: () -> Unit,
+) {
     Box(Modifier.fillMaxWidth().heightIn(min = 60.dp), contentAlignment = Alignment.BottomCenter) {
         when (bar) {
             Bar.Discard -> DiscardBar(state, guarded)
-            Bar.Betting -> BettingBar(state, guarded)
+            Bar.Betting -> if (!raising) BettingBar(state, guarded, onOpenRaise)
             Bar.Waiting -> WaitingBar(state, guarded)
             Bar.Over -> HandOverBar(state, guarded, run)
         }
@@ -901,7 +970,7 @@ private fun TurnLine(state: TableUiState, turn: HumanTurn) {
 }
 
 /** How much a quick-size button raises to: a fraction of the pot after calling. */
-private fun raiseFor(fraction: Float, turn: HumanTurn): Int {
+internal fun raiseFor(fraction: Float, turn: HumanTurn): Int {
     val legal = turn.legal
     val min = legal.minRaiseTo ?: return 0
     val max = legal.maxRaiseTo ?: return min
@@ -909,27 +978,47 @@ private fun raiseFor(fraction: Float, turn: HumanTurn): Int {
     return target.coerceIn(min, max)
 }
 
+/** A quick-size preset in [RaisePanel]: sets the slider amount without submitting. */
+internal data class RaisePreset(val label: String, val amount: Int)
+
+/** The three quick-size shortcuts in [RaisePanel]: 1/2 POT, POT, and ALL IN (or MAX in pot-limit). */
+internal fun raisePresets(turn: HumanTurn): List<RaisePreset> {
+    val max = turn.legal.maxRaiseTo ?: return emptyList()
+    val isAllInCap = max >= turn.betThisRound + turn.stack
+    return listOf(
+        RaisePreset("1/2 POT", raiseFor(0.5f, turn)),
+        RaisePreset("POT", raiseFor(1f, turn)),
+        RaisePreset(if (isAllInCap) "ALL IN" else "MAX", max),
+    )
+}
+
+/**
+ * Turns a slider position [fraction] (0..1) into a clean raise amount in
+ * [min]..[max], snapped to [step] increments while keeping the endpoints exact
+ * (and letting the right 2% snap cleanly to [max]).
+ */
+internal fun sliderAmount(fraction: Float, min: Int, max: Int, step: Int): Int {
+    if (max <= min) return min
+    val f = fraction.coerceIn(0f, 1f)
+    if (f <= 0f) return min
+    if (f >= 0.98f) return max
+    val span = max - min
+    val raw = min + (span * f).roundToInt()
+    val s = step.coerceAtLeast(1)
+    val snapped = if (span <= s) raw else ((raw + s / 2) / s) * s
+    // Keep ordinary rounding from jumping to max (all-in) before the right-edge snap zone.
+    val ceiling = (max - 1).coerceAtLeast(min)
+    return snapped.coerceIn(min, ceiling)
+}
+
 @Composable
-private fun BettingBar(state: TableUiState, callbacks: TableCallbacks) {
+private fun BettingBar(state: TableUiState, callbacks: TableCallbacks, onOpenRaise: () -> Unit) {
     val turn = state.humanTurn ?: return
     val legal = turn.legal
-    var raising by remember(state.handNumber, state.street, legal) { mutableStateOf(false) }
     val min = legal.minRaiseTo
     val max = legal.maxRaiseTo
-    var amount by remember(state.handNumber, state.street, legal) { mutableStateOf(min ?: 0) }
-    val onRaising by rememberUpdatedState(callbacks.onRaising)
-    DisposableEffect(raising) {
-        onRaising(raising)
-        onDispose { if (raising) onRaising(false) }
-    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(PixelSpacing.S)) {
-        if (!raising) TurnLine(state, turn)
-        if (raising && min != null && max != null) {
-            RaisePanel(turn, amount, { amount = it.coerceIn(min, max) }, onCancel = { raising = false }, onConfirm = {
-                raising = false
-                callbacks.onAct(if (amount >= max && max == turn.betThisRound + turn.stack) Decision.AllIn else Decision.RaiseTo(amount))
-            })
-        }
+        TurnLine(state, turn)
         // FOLD stands apart, past a moat, so a thumb reaching for CALL can't fold a hand.
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (legal.canFold && !legal.canCheck) {
@@ -947,11 +1036,76 @@ private fun BettingBar(state: TableUiState, callbacks: TableCallbacks) {
                 Spacer(Modifier.width(PixelSpacing.Tap))
                 val word = if (state.seats.all { it.bet == 0 }) "BET" else "RAISE"
                 if (min == max) {
-                    PixelButton("$word\n${formatChips(min)}", { callbacks.onAct(Decision.RaiseTo(min)) }, Modifier.weight(1.2f), variant = PixelButtonVariant.Bet, textStyle = PixelType.Small, sound = Sfx.Chip)
+                    val onlyAllIn = max >= turn.betThisRound + turn.stack
+                    PixelButton(
+                        if (onlyAllIn) "ALL IN\n${formatChips(min)}" else "$word\n${formatChips(min)}",
+                        { callbacks.onAct(if (onlyAllIn) Decision.AllIn else Decision.RaiseTo(min)) },
+                        Modifier.weight(1.2f),
+                        variant = if (onlyAllIn) PixelButtonVariant.Deal else PixelButtonVariant.Bet,
+                        textStyle = PixelType.Small,
+                        sound = Sfx.Chip,
+                    )
                 } else {
-                    PixelButton(if (raising) "$word..." else word, { if (callbacks.isArmed()) raising = !raising }, Modifier.weight(1.2f), variant = PixelButtonVariant.Bet, textStyle = PixelType.Small)
+                    PixelButton(word, { if (callbacks.isArmed()) onOpenRaise() }, Modifier.weight(1.2f), variant = PixelButtonVariant.Bet, textStyle = PixelType.Small)
                 }
             }
+        }
+    }
+}
+
+/**
+ * The raise sheet, anchored to the bottom of the table over a dim scrim so it
+ * can never be clipped off-screen (even with the Poker Tour HUD, five
+ * opponents, Larger Text, or landscape). Tapping outside or pressing Back cancels.
+ */
+@Composable
+private fun RaiseOverlay(
+    state: TableUiState,
+    turn: HumanTurn,
+    wide: Boolean,
+    maxPanelWidth: Dp,
+    onCancel: () -> Unit,
+    onConfirm: (Decision) -> Unit,
+    trackPanel: Modifier,
+) {
+    val legal = turn.legal
+    val min = legal.minRaiseTo ?: return
+    val max = legal.maxRaiseTo ?: return
+    val isOpeningBet = state.seats.all { it.bet == 0 }
+    var amount by remember(state.handNumber, state.street, legal) { mutableStateOf(min) }
+    val isAllInCap = max >= turn.betThisRound + turn.stack
+    val isAllIn = isAllInCap && amount >= max
+    Box(Modifier.fillMaxSize().zIndex(4.5f)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0x88000000))
+                .clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = "Cancel raise", onClick = onCancel),
+        )
+        Box(
+            Modifier
+                .align(if (wide) Alignment.BottomEnd else Alignment.BottomCenter)
+                .widthIn(max = maxPanelWidth)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown().consume()
+                    }
+                }
+                .verticalScroll(rememberScrollState())
+                .then(trackPanel),
+        ) {
+            RaisePanel(
+                state = state,
+                turn = turn,
+                amount = amount,
+                isOpeningBet = isOpeningBet,
+                isAllIn = isAllIn,
+                onAmount = { amount = it.coerceIn(min, max) },
+                onCancel = onCancel,
+                onConfirm = { onConfirm(if (isAllIn) Decision.AllIn else Decision.RaiseTo(amount)) },
+            )
         }
     }
 }
@@ -974,39 +1128,144 @@ private fun FoldMoat() {
 }
 
 @Composable
-private fun RaisePanel(turn: HumanTurn, amount: Int, onAmount: (Int) -> Unit, onCancel: () -> Unit, onConfirm: () -> Unit) {
+private fun RaisePanel(
+    state: TableUiState,
+    turn: HumanTurn,
+    amount: Int,
+    isOpeningBet: Boolean,
+    isAllIn: Boolean,
+    onAmount: (Int) -> Unit,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val p = PixelTheme.palette
     val legal = turn.legal
     val min = legal.minRaiseTo ?: return
     val max = legal.maxRaiseTo ?: return
     val step = turn.bigBlind.coerceAtLeast(1)
+    val presets = raisePresets(turn)
+    val ledLabel = when {
+        isAllIn -> "ALL IN"
+        isOpeningBet -> "BET"
+        else -> "RAISE TO"
+    }
+    val rangeNote = if (isAllIn) {
+        "ALL IN — FULL STACK"
+    } else {
+        "MIN ${formatChips(min)}  ·  MAX ${formatChips(max)}"
+    }
+    val confirmLabel = when {
+        isAllIn -> "ALL IN ${formatChips(amount)}"
+        isOpeningBet -> "BET ${formatChips(amount)}"
+        else -> "RAISE TO ${formatChips(amount)}"
+    }
     PixelPanel(Modifier.fillMaxWidth(), style = PanelStyle.Dark, paddingUnits = 2) {
+        RaiseHandSummary(state, turn)
+        VGap(PixelSpacing.XS)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
-            PixelButton("-", { onAmount(amount - step) }, Modifier.size(52.dp, 50.dp), variant = PixelButtonVariant.Hold, enabled = amount > min)
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                LedCounter(amount, label = "RAISE TO", color = LedColor.Green, minDigits = 5, segmentUnits = 1)
+            PixelButton(
+                "-",
+                { onAmount(amount - step) },
+                Modifier.size(52.dp, 50.dp).semantics { contentDescription = "Decrease amount" },
+                variant = PixelButtonVariant.Hold,
+                enabled = amount > min,
+            )
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                LedCounter(amount, label = ledLabel, color = if (isAllIn) LedColor.Red else LedColor.Green, minDigits = 5, segmentUnits = 1)
+                PixelText(rangeNote, style = PixelType.Label.copy(fontSize = 9.sp), color = if (isAllIn) p.yellow else p.cardCream, shadowUnits = 0, maxLines = 1)
             }
-            PixelButton("+", { onAmount(amount + step) }, Modifier.size(52.dp, 50.dp), variant = PixelButtonVariant.Hold, enabled = amount < max)
+            PixelButton(
+                "+",
+                { onAmount(amount + step) },
+                Modifier.size(52.dp, 50.dp).semantics { contentDescription = "Increase amount" },
+                variant = PixelButtonVariant.Hold,
+                enabled = amount < max,
+            )
         }
         VGap(PixelSpacing.S)
         PixelSlider(
             fraction = if (max > min) (amount - min).toFloat() / (max - min) else 1f,
-            onFraction = { f -> onAmount(min + ((max - min) * f).toInt()) },
+            onFraction = { f -> onAmount(sliderAmount(f, min, max, step)) },
             modifier = Modifier.fillMaxWidth(),
         )
         VGap(PixelSpacing.S)
         Row(horizontalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
-            SmallButton("1/2 POT", { onAmount(raiseFor(0.5f, turn)) }, Modifier.weight(1f))
-            SmallButton("POT", { onAmount(raiseFor(1f, turn)) }, Modifier.weight(1f))
-            SmallButton("ALL IN", { onAmount(max) }, Modifier.weight(1f), variant = PixelButtonVariant.Deal)
+            presets.forEach { preset ->
+                val selected = amount == preset.amount
+                PixelButton(
+                    text = preset.label,
+                    subtitle = formatChips(preset.amount),
+                    onClick = { onAmount(preset.amount) },
+                    modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                    variant = if (selected) PixelButtonVariant.Hold else PixelButtonVariant.Gray,
+                    textStyle = PixelType.Small.copy(fontSize = 9.sp),
+                )
+            }
         }
         VGap(PixelSpacing.S)
         Row(horizontalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
-            SmallButton("CANCEL", onCancel, Modifier.weight(1f))
+            PixelButton("CANCEL", onCancel, Modifier.weight(1f).height(52.dp), variant = PixelButtonVariant.Gray, textStyle = PixelType.Small)
             PixelButton(
-                if (amount >= max && max == turn.betThisRound + turn.stack) "ALL IN!" else "RAISE ${formatChips(amount)}",
-                onConfirm, Modifier.weight(1.6f).height(48.dp), variant = PixelButtonVariant.Bet, textStyle = PixelType.Small, sound = Sfx.Chip,
+                confirmLabel,
+                onConfirm,
+                Modifier.weight(1.8f).height(52.dp),
+                variant = if (isAllIn) PixelButtonVariant.Deal else PixelButtonVariant.Bet,
+                textStyle = PixelType.Small,
+                sound = Sfx.Chip,
             )
         }
+    }
+}
+
+/** Compact strip at the top of [RaisePanel] so your hole cards, made hand, and stack stay visible while sizing. */
+@Composable
+private fun RaiseHandSummary(state: TableUiState, turn: HumanTurn) {
+    val p = PixelTheme.palette
+    val cards = state.human?.cards.orEmpty().mapNotNull { it.card }
+    val made = state.madeHand
+    val spoken = buildList {
+        if (cards.isNotEmpty()) add("Your hand: " + cards.joinToString(", ") { cardDescription(it, faceUp = true) })
+        if (made != null) add(made)
+        if (state.board.isNotEmpty()) add("Board: " + state.board.joinToString(", ") { cardDescription(it, faceUp = true) })
+        add("Pot ${formatChips(turn.pot)}")
+        add("Stack ${formatChips(turn.stack)}")
+    }.joinToString(". ")
+    Row(
+        Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = spoken },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (cards.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                cards.forEach { card ->
+                    PixelTag(
+                        text = card.pretty,
+                        color = p.cardCream,
+                        textColor = if (card.suit.isRed) p.suitRedDark else p.ink,
+                        style = PixelType.LabelBold.copy(fontSize = 10.sp),
+                    )
+                }
+            }
+        }
+        if (made != null) {
+            PixelText(
+                made.uppercase(),
+                Modifier.weight(1f),
+                style = PixelType.Label.copy(fontSize = 9.sp),
+                color = p.cardCream,
+                shadowUnits = 0,
+                maxLines = 1,
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        PixelText(
+            "POT ${formatChips(turn.pot)} · STACK ${formatChips(turn.stack)}",
+            style = PixelType.LabelBold.copy(fontSize = 9.sp),
+            color = p.yellow,
+            shadowUnits = 0,
+            maxLines = 1,
+        )
     }
 }
 

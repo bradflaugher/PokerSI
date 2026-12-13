@@ -219,6 +219,7 @@ internal fun CoachLayer(coach: Coach?, spots: Map<Int, Rect>, wide: Boolean) {
         }
         val pause = spots[SPOT_PAUSE]
         val human = spots[SPOT_HUMAN]
+        val raisePanel = spots[SPOT_RAISE]
         Layout(
             content = { CoachBubble(c.text, Modifier.graphicsLayer { this.alpha = alpha }, arrow = arrow) },
             modifier = Modifier.fillMaxSize().zIndex(6f),
@@ -227,14 +228,25 @@ internal fun CoachLayer(coach: Coach?, spots: Map<Int, Rect>, wide: Boolean) {
             // Decisions in a wide layout keep to your column; everything else spans the screen.
             val (left, right) = when {
                 c == Coach.Pause && pause != null -> pause.right.toInt() + 2.dp.roundToPx() to constraints.maxWidth - margin
+                c == Coach.Raise && raisePanel != null && wide -> raisePanel.left.toInt() to raisePanel.right.toInt()
                 human != null && wide -> human.left.toInt() to human.right.toInt()
                 else -> margin to constraints.maxWidth - margin
             }
             val width = minOf(right - left, 360.dp.roundToPx())
             val bubble = measurables[0].measure(Constraints(maxWidth = width))
+            // Never cover the raise sheet when a short window leaves no room above it.
+            if (c == Coach.Raise && raisePanel != null && raisePanel.top.toInt() < bubble.height) {
+                if (wide && raisePanel.left.toInt() >= bubble.width + 2 * margin) {
+                    val sideX = (raisePanel.left.toInt() - bubble.width - margin).coerceAtLeast(margin)
+                    val sideY = (raisePanel.bottom.toInt() - bubble.height).coerceIn(margin, (constraints.maxHeight - bubble.height).coerceAtLeast(margin))
+                    return@Layout layout(constraints.maxWidth, constraints.maxHeight) { bubble.place(sideX, sideY) }
+                }
+                return@Layout layout(0, 0) {}
+            }
             val x = if (c == Coach.Pause) left else left + (right - left - bubble.width) / 2
             val y = when {
                 c == Coach.Pause && pause != null -> pause.center.y.toInt() - bubble.height / 2
+                c == Coach.Raise && raisePanel != null -> raisePanel.top.toInt() - bubble.height
                 c == Coach.HandOver && !wide -> spots[SPOT_OPPONENTS]?.bottom?.toInt()?.plus(margin) ?: margin
                 human != null -> human.top.toInt() - bubble.height
                 else -> constraints.maxHeight - bubble.height - margin

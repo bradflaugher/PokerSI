@@ -117,8 +117,8 @@ fun PixelButton(
                 PixelText(text, style = textStyle, color = colors.text, shadowColor = colors.shadow, shadowUnits = if (enabled) 1 else 0, textAlign = TextAlign.Center)
             } else {
                 androidx.compose.foundation.layout.Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    PixelText(text, style = textStyle, color = colors.text, shadowColor = colors.shadow, shadowUnits = if (enabled) 1 else 0, textAlign = TextAlign.Center)
-                    PixelText(subtitle, style = PixelType.BodySmall, color = colors.text.copy(alpha = 0.85f), shadowUnits = 0, textAlign = TextAlign.Center)
+                    PixelText(text, style = textStyle, color = colors.text, shadowColor = colors.shadow, shadowUnits = if (enabled) 1 else 0, textAlign = TextAlign.Center, maxLines = 1)
+                    PixelText(subtitle, style = PixelType.BodySmall, color = colors.text.copy(alpha = 0.85f), shadowUnits = 0, textAlign = TextAlign.Center, maxLines = 1)
                 }
             }
         }
