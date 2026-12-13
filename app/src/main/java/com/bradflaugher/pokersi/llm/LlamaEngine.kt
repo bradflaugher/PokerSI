@@ -11,8 +11,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +27,7 @@ import com.bradflaugher.pokersi.debug.AiLogKind
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** What the engine is doing, for the UI. */
 sealed interface EngineState {
@@ -113,6 +111,9 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
      */
     @Volatile private var handle = 0L
     private val handleLock = Any()
+    private val nextGenId = AtomicLong(0L)
+    /** ID of the generation currently executing inside native code, or 0 when idle. Guarded by [handleLock]. */
+    private var activeGenId = 0L
     private var descriptor: ParcelFileDescriptor? = null
 
     /** True once the native library is known to be loaded. Read on [dispatcher]. */
@@ -235,60 +236,55 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
         timeoutMs: Long,
         onText: (String) -> Boolean,
     ): String = withTimeout(timeoutMs) {
-        coroutineScope {
-            val started = AtomicBoolean(false)
-            val finished = AtomicBoolean(false)
-            // Stops the native loop (even mid-prompt) when we are cancelled or time out.
-            // Only once our own call is on the thread: never another caller's generation.
-            val watcher = launch {
-                try {
-                    awaitCancellation()
-                } finally {
-                    if (started.get() && !finished.get()) cancelGeneration()
-                }
-            }
-            // The native call runs as its own job, so a timeout or cancellation returns
-            // to the caller at once instead of waiting for the native call to unwind
-            // (the watcher's cancel() stops it shortly after).
-            val work = scope.async(dispatcher) {
-                val h = handle.takeIf { it != 0L } ?: throw NoModelException()
-                val job = currentCoroutineContext()
-                started.set(true)
-                try {
-                    // Cancelled while queued behind another call: don't start at all.
-                    job.ensureActive()
-                    val text = StringBuilder()
-                    LlamaNative.generate(
-                        h,
-                        messages.map { it.role }.toTypedArray(),
-                        messages.map { it.content }.toTypedArray(),
-                        grammar,
-                        maxTokens,
-                        temperature,
-                        seed,
-                    ) { piece ->
-                        text.append(piece)
-                        // Checked every token: a cancel that raced the native flag reset still stops it.
-                        job.isActive && onText(text.toString())
-                    }
-                } finally {
-                    finished.set(true)
-                }
+        val genId = nextGenId.incrementAndGet()
+        // The native call runs as its own job on the single inference thread, so a
+        // timeout or cancellation returns to the caller at once instead of waiting
+        // for native to unwind. Cancellation is scoped to [genId] under [handleLock],
+        // so a late cancel from an interrupted idle-talk call can never cancel the
+        // next bot's decision after it starts on [dispatcher].
+        val work = scope.async(dispatcher) {
+            val job = currentCoroutineContext()
+            job.ensureActive()
+            val h = synchronized(handleLock) {
+                if (!job.isActive) throw CancellationException()
+                val current = handle.takeIf { it != 0L } ?: throw NoModelException()
+                activeGenId = genId
+                current
             }
             try {
-                work.await()
-            } catch (e: CancellationException) {
-                work.cancel()
-                if (started.get() && !finished.get()) cancelGeneration()
-                throw e
+                val text = StringBuilder()
+                LlamaNative.generate(
+                    h,
+                    messages.map { it.role }.toTypedArray(),
+                    messages.map { it.content }.toTypedArray(),
+                    grammar,
+                    maxTokens,
+                    temperature,
+                    seed,
+                ) { piece ->
+                    text.append(piece)
+                    // Checked every token: a cancel that raced the native flag reset still stops it.
+                    job.isActive && onText(text.toString())
+                }
             } finally {
-                watcher.cancel()
+                synchronized(handleLock) {
+                    if (activeGenId == genId) activeGenId = 0L
+                }
             }
+        }
+        try {
+            work.await()
+        } catch (e: CancellationException) {
+            work.cancel()
+            cancelGeneration(genId)
+            throw e
         }
     }
 
-    private fun cancelGeneration() {
+    /** Signals native cancel; when [expectedGenId] is set, only cancels if that exact call is still in native code. */
+    private fun cancelGeneration(expectedGenId: Long? = null) {
         synchronized(handleLock) {
+            if (expectedGenId != null && activeGenId != expectedGenId) return
             handle.takeIf { it != 0L }?.let {
                 AiLog.note(AiLogKind.ENGINE, ENGINE, "cancel signalled")
                 LlamaNative.cancel(it)

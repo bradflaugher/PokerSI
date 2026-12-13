@@ -42,6 +42,7 @@ class GameControllerTest {
         fastFold: Boolean = false,
         tableTalk: Boolean = true,
         handBlur: Boolean = false,
+        clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
     ) = GameController(
         scope = backgroundScope,
         brains = brains,
@@ -57,6 +58,7 @@ class GameControllerTest {
         agentTimeoutMs = 5_000,
         replaceBustedAfterHands = replaceAfter,
         recorder = recorder,
+        clockMs = clockMs,
     )
 
     private fun agentOf(block: suspend (DecisionContext, (String) -> Unit) -> AgentReply) = object : PlayerAgent {
@@ -977,6 +979,52 @@ class GameControllerTest {
         advanceTimeBy(10_000)
         runCurrent()
         assertEquals("capped at two speakers per human turn", 2, talkSeats.size)
+        c.stop()
+    }
+
+    @Test
+    fun slowDecisionPausesIdleTalkUntilThermalCooldownElapses() = runTest {
+        var fakeClock = 1_000L
+        var slowNext = true
+        var botDecisions = 0
+        var talkCalls = 0
+        val c = controller(
+            clockMs = { fakeClock },
+            brains = brainsOf { _, _ ->
+                object : PlayerAgent {
+                    override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply {
+                        botDecisions++
+                        if (slowNext) {
+                            fakeClock += GameController.SLOW_DECISION_MS + 500
+                            slowNext = false
+                        } else {
+                            fakeClock += 300
+                        }
+                        return AgentReply(if (context.legal.canCheck) Decision.Check else Decision.Call, null)
+                    }
+
+                    override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? {
+                        talkCalls++
+                        return "Chatter #$talkCalls"
+                    }
+                }
+            },
+        )
+        // 3 opponents (4-handed): UTG (seat 3) acts before the human (seat 0), triggering the slow decision.
+        c.startQuick(config(opponents = 3, seed = 7L))
+        runCurrent()
+        var guard = 0
+        while (c.table.value.humanTurn == null && guard++ < 20) {
+            runCurrent()
+        }
+        assertTrue("at least one bot decided before human turn", botDecisions > 0)
+        assertNotNull("human turn reached", c.table.value.humanTurn)
+        assertEquals("idle talk skipped during thermal cooldown", 0, talkCalls)
+
+        // Advance past the thermal cooldown and play on: idle talk resumes.
+        fakeClock += GameController.THERMAL_COOLDOWN_MS + 1_000
+        drive(c) { talkCalls > 0 || c.table.value.handNumber >= 3 }
+        assertTrue("idle talk resumed after cooldown", talkCalls > 0)
         c.stop()
     }
 }

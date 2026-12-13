@@ -177,6 +177,8 @@ class GameController(
     private val replaceBustedAfterHands: Int? = 1,
     /** Lifetime stats: told about each hand the human finishes (never in autopilot). */
     private val recorder: HandRecorder? = null,
+    /** Monotonic millisecond clock for decision timing and thermal cooldown (tests override). */
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val _table = MutableStateFlow(TableUiState())
     val table: StateFlow<TableUiState> = _table.asStateFlow()
@@ -242,6 +244,10 @@ class GameController(
     private var talkJob: Job? = null
     /** Bumps with every background talk launch or cancel, so stale callbacks are dropped. */
     private var talkId = 0
+    /** True once any opponent has spoken during the current hand. */
+    private var handHadTalk = false
+    /** Until this monotonic timestamp (ms), skip background idle talk so a warm phone can cool down. */
+    private var talkCooldownUntilMs = 0L
     /** Number of [Hand.history] lines already mirrored to [AiLog] for the current hand. */
     private var handLogged = 0
 
@@ -683,6 +689,7 @@ class GameController(
     private suspend fun playHand(h: Hand, arrivals: Set<Int> = emptySet()) {
         cancelIdleTalk()
         pendingBotTalk = null
+        handHadTalk = false
         hand = h
         clearChatter()
         streamingSeat = null
@@ -760,7 +767,8 @@ class GameController(
         if (autopilot == null) recorder?.handFinished(h)
         phase = TablePhase.HandOver
         publish()
-        startIdleTalk(h)
+        // Between hands, only spend inference if we have a hot KV cache or nobody spoke yet this hand.
+        if (pendingBotTalk != null || !handHadTalk) startIdleTalk(h)
     }
 
     private suspend fun humanAct(h: Hand) {
@@ -844,7 +852,7 @@ class GameController(
         removeChatter(seat)
         publish()
         val ctx = h.context(seat)
-        val started = System.nanoTime()
+        val started = clockMs()
         // Table talk streams in on the agent's thread (the LLM's inference thread):
         // hop back to the table's thread, as a child of this game so leaving cancels it.
         val game = currentCoroutineContext()[Job]
@@ -855,7 +863,11 @@ class GameController(
             if (talks) scope.launch(game ?: Job()) { streamChatter(id, seat, blurStreaming(text)) }
         }
         val reply = decideSafely(agents[seat], fallbacks[seat], ctx, onChatter)
-        val elapsed = (System.nanoTime() - started) / 1_000_000
+        val elapsed = (clockMs() - started).coerceAtLeast(0L)
+        if (elapsed >= SLOW_DECISION_MS) {
+            talkCooldownUntilMs = clockMs() + THERMAL_COOLDOWN_MS
+            AiLog.note(AiLogKind.TABLE, TABLE, "slow decision (${elapsed} ms) — pausing idle talk to cool down")
+        }
         pause((pacing.thinkMinMs - elapsed).coerceAtLeast(0))
         awaitUnpaused()
         val decision = reply.decision
@@ -868,13 +880,14 @@ class GameController(
             AiLog.add(AiLogKind.TABLE, name, { "hand blur: \"$say\"" }) { "said: \"$raw\"" }
         }
         if (say != null) {
+            handHadTalk = true
             setChatter(seat, say)
             // The unblurred line only for spotting repeats; prompts see what the table heard.
             talk.record(ctx.seats.firstOrNull { it.seat == seat }?.name ?: "Seat $seat", say, raw?.let(HandBlur::clean)?.let(::tidySay) ?: say)
         } else {
             // A line that streamed and was then dropped (a repeat) must not linger.
             removeChatter(seat)
-            if (talks && !outOfIt(h)) pendingBotTalk = PendingBotTalk(seat, h, ctx)
+            if (talks && !outOfIt(h) && clockMs() >= talkCooldownUntilMs) pendingBotTalk = PendingBotTalk(seat, h, ctx)
         }
         h.apply(seat, decision, say)
     }
@@ -889,7 +902,7 @@ class GameController(
      * when the next decision is needed.
      */
     private fun startIdleTalk(currentHand: Hand, allowFollowUp: Boolean = false) {
-        if (!tableTalk.value || autopilot != null || outOfIt(currentHand)) {
+        if (!tableTalk.value || autopilot != null || outOfIt(currentHand) || clockMs() < talkCooldownUntilMs) {
             pendingBotTalk = null
             return
         }
@@ -954,6 +967,7 @@ class GameController(
         if (streamingSeat == seat) streamingSeat = null
         val say = raw?.takeIf { tableTalk.value }?.let(blur)?.let(::tidySay)
         if (say != null) {
+            handHadTalk = true
             val name = ctx.seats.firstOrNull { it.seat == seat }?.name ?: "Seat $seat"
             if (HandBlur.blurred(say)) {
                 AiLog.add(AiLogKind.TABLE, name, { "hand blur: \"$say\"" }) { "said: \"$raw\"" }
@@ -1133,6 +1147,12 @@ class GameController(
 
         /** Beat before a second opponent chimes in while the human is still thinking (at NORMAL speed). */
         private const val FOLLOW_UP_DELAY_MS = 2_200L
+
+        /** A bot decision at or above this duration pauses background idle talk so the phone can cool down. */
+        internal const val SLOW_DECISION_MS = 8_000L
+
+        /** How long background idle talk stays paused after a slow decision. */
+        internal const val THERMAL_COOLDOWN_MS = 30_000L
 
         /** A speech line trimmed to one bubble, or null when there is nothing to say. */
         fun tidySay(text: String): String? {

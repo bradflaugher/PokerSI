@@ -102,9 +102,13 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
   (`LlmAgent.talk`, `{"say": "..."}`) runs asynchronously in `GameController`
   only while the engine is idle (while the human is thinking or between hands),
   reusing the decision's KV cache prefix in `pokersi-llm.h`, and is cancelled
-  immediately the moment the human acts or the next bot needs the engine.
-  Grammar resamples check progressive top-K logit tiers (128, 1024, 8192)
-  before scanning the full vocabulary. The system prompt is the same either way.
+  immediately (scoped to its generation ID in `LlamaEngine`) the moment the
+  human acts or the next bot needs the engine. If a bot decision slows down
+  (`SLOW_DECISION_MS`), background idle talk pauses briefly (`THERMAL_COOLDOWN_MS`)
+  so the phone can cool down. `arm64-v8a` builds enable Arm KleidiAI
+  (`GGML_CPU_KLEIDIAI`), and grammar resamples partition progressive top-K
+  slices (128, 1024, 8192) without refilling or re-checking earlier tiers.
+  The system prompt is the same either way.
   SETTINGS > FAST FOLD (on by default): once the player has folded, the
   rest of the hand plays out at once, each opponent's `HouseBot` deciding.
   While an opponent thinks, the player can tick an advance action
