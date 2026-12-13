@@ -46,11 +46,11 @@ class LlmAgent(
     /** SETTINGS > TABLE TALK, asked at each decision: when off, every turn is a quiet one. */
     private val talks: () -> Boolean = { true },
     /** Token cap for the decision-only first pass. */
-    private val decisionMaxTokens: Int = 32,
+    private val decisionMaxTokens: Int = 24,
     /** Token cap for the optional table-talk follow-up pass. */
-    private val talkMaxTokens: Int = 48,
+    private val talkMaxTokens: Int = 36,
     /** Safety budget for background table talk (runs only while idle and cancels on human input). */
-    private val talkTimeoutMs: Long = 12_000,
+    private val talkTimeoutMs: Long = 8_000,
 ) : PlayerAgent {
     private val who = persona.name
 

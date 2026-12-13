@@ -93,7 +93,7 @@ inline Engine *load(const std::string &path, int n_threads, int n_ctx) {
     }
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(n_ctx);
-    cparams.n_batch = 512;
+    cparams.n_batch = static_cast<uint32_t>(std::min(n_ctx, 1024));
     cparams.n_ubatch = 512;
     cparams.n_threads = n_threads;
     cparams.n_threads_batch = n_threads;
@@ -163,13 +163,16 @@ inline double ms_since(const int64_t start_us) { return (ggml_time_us() - start_
 /**
  * Samples one token. Like llama.cpp's common_sampler: sample from the plain
  * chain first and only run the grammar when the pick breaks it. When a
- * resample is needed, check the top-K logits first so 150k-260k vocabularies
- * don't spend seconds scanning every token; only fall back to the full
- * vocabulary if none of the top-K tokens are legal. Accepts the token into
- * both samplers.
+ * resample is needed, check progressive top-K slices (128, 1024, 8192)
+ * without refilling or re-checking earlier rejected tiers, falling back to
+ * the remaining vocabulary only if none of those tokens are legal. Checks
+ * [cancelled] between tiers so a cancelled idle talk unwinds promptly.
+ * Accepts the token into both samplers; returns LLAMA_TOKEN_NULL if cancelled.
  */
 inline llama_token sample(llama_context *ctx, llama_sampler *chain, llama_sampler *grammar,
-                          std::vector<llama_token_data> &cur, int *resamples = nullptr) {
+                          std::vector<llama_token_data> &cur, int *resamples = nullptr,
+                          const std::atomic<bool> *cancelled = nullptr) {
+    if (cancelled && cancelled->load()) return LLAMA_TOKEN_NULL;
     const float *logits = llama_get_logits_ith(ctx, -1);
     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
     auto fill = [&]() {
@@ -186,37 +189,49 @@ inline llama_token sample(llama_context *ctx, llama_sampler *chain, llama_sample
         llama_sampler_apply(grammar, &single_p);
         if (std::isinf(single_p.data[0].logit)) {
             if (resamples) (*resamples)++;
-            // Progressive top-K grammar filtering: test 128, then 1024, then 8192
-            // highest-logit tokens before falling back to the full 150k-262k vocabulary.
+            // Refill once and partition progressively: [0..128), [128..1024),
+            // [1024..8192), then [8192..n_vocab). Each tier only scans the new
+            // slice, avoiding redundant full-vocab copies and grammar checks.
+            fill();
             static constexpr size_t kTiers[] = {128, 1024, 8192};
+            size_t prev_k = 0;
             bool picked = false;
+            auto cmp = [](const llama_token_data &a, const llama_token_data &b) { return a.logit > b.logit; };
             for (size_t k : kTiers) {
-                if (static_cast<size_t>(n_vocab) <= k) break;
-                fill();
-                std::nth_element(cur.begin(), cur.begin() + k, cur.end(),
-                                 [](const llama_token_data &a, const llama_token_data &b) { return a.logit > b.logit; });
-                llama_token_data_array top_p = {cur.data(), k, -1, false};
-                llama_sampler_apply(grammar, &top_p);
+                if (cancelled && cancelled->load()) return LLAMA_TOKEN_NULL;
+                if (static_cast<size_t>(n_vocab) <= prev_k) break;
+                const size_t end_k = std::min(k, static_cast<size_t>(n_vocab));
+                if (end_k < static_cast<size_t>(n_vocab)) {
+                    std::nth_element(cur.begin() + prev_k, cur.begin() + end_k, cur.end(), cmp);
+                }
+                const size_t slice_len = end_k - prev_k;
+                llama_token_data_array slice_p = {cur.data() + prev_k, slice_len, -1, false};
+                llama_sampler_apply(grammar, &slice_p);
                 size_t valid = 0;
-                for (size_t i = 0; i < k; i++) {
-                    if (!std::isinf(cur[i].logit)) cur[valid++] = cur[i];
+                for (size_t i = 0; i < slice_len; i++) {
+                    if (!std::isinf(cur[prev_k + i].logit)) cur[prev_k + valid++] = cur[prev_k + i];
                 }
                 if (valid > 0) {
-                    llama_token_data_array valid_p = {cur.data(), valid, -1, false};
+                    llama_token_data_array valid_p = {cur.data() + prev_k, valid, -1, false};
                     llama_sampler_apply(chain, &valid_p);
                     token = valid_p.data[valid_p.selected].id;
                     picked = true;
                     break;
                 }
+                prev_k = end_k;
             }
             if (!picked) {
-                fill();
-                cur_p = {cur.data(), cur.size(), -1, false};
-                llama_sampler_apply(grammar, &cur_p);
-                llama_sampler_apply(chain, &cur_p);
-                token = cur_p.data[cur_p.selected].id;
+                if (cancelled && cancelled->load()) return LLAMA_TOKEN_NULL;
+                const size_t rem = static_cast<size_t>(n_vocab) - prev_k;
+                if (rem > 0) {
+                    llama_token_data_array rem_p = {cur.data() + prev_k, rem, -1, false};
+                    llama_sampler_apply(grammar, &rem_p);
+                    llama_sampler_apply(chain, &rem_p);
+                    token = rem_p.data[rem_p.selected].id;
+                }
             }
         }
+        if (cancelled && cancelled->load()) return LLAMA_TOKEN_NULL;
         llama_sampler_accept(grammar, token);
     }
     llama_sampler_accept(chain, token);
@@ -256,7 +271,7 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
         trimmed.insert(trimmed.end(), tokens.end() - (keep - head), tokens.end());
         tokens.swap(trimmed);
     }
-    if (tokens.empty()) return {};
+    if (tokens.empty() || engine->cancelled.load()) return {};
     stats->prompt_tokens = static_cast<int>(tokens.size());
 
     // Reuse any matching prefix already sitting in sequence 0 of the KV cache
@@ -291,7 +306,7 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
         int n = std::min(n_batch, static_cast<int>(tokens.size() - pos));
         llama_batch batch = llama_batch_get_one(tokens.data() + pos, n);
         if (llama_decode(engine->ctx, batch) != 0) {
-            POKERSI_LOGE("prompt decode failed");
+            if (!engine->cancelled.load()) POKERSI_LOGE("prompt decode failed");
             llama_memory_clear(mem, true);
             engine->cached_tokens.clear();
             return {};
@@ -305,6 +320,8 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
     }
     stats->prompt_ms = ms_since(start);
 
+    if (engine->cancelled.load()) return {};
+
     // Samplers are freed on every way out, exceptions included.
     struct SamplerDeleter {
         void operator()(llama_sampler *s) const { if (s != nullptr) llama_sampler_free(s); }
@@ -314,6 +331,7 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
         grammar_owner.reset(llama_sampler_init_grammar(vocab, grammar.c_str(), "root"));
         if (!grammar_owner) POKERSI_LOGW("grammar failed to parse; generating free text");
     }
+    if (engine->cancelled.load()) return {};
     llama_sampler *grammar_sampler = grammar_owner.get();
     std::unique_ptr<llama_sampler, SamplerDeleter> chain_owner(llama_sampler_chain_init(llama_sampler_chain_default_params()));
     llama_sampler *chain = chain_owner.get();
@@ -330,13 +348,13 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
         if (engine->cancelled.load()) break;
         llama_token token;
         try {
-            token = sample(engine->ctx, chain, grammar_sampler, cur, &stats->grammar_resamples);
+            token = sample(engine->ctx, chain, grammar_sampler, cur, &stats->grammar_resamples, &engine->cancelled);
         } catch (const std::exception &e) {
             // The grammar throws when it has no way forward; keep what we have.
             POKERSI_LOGW("sampling stopped: %s", e.what());
             break;
         }
-        if (llama_vocab_is_eog(vocab, token)) break;
+        if (token == LLAMA_TOKEN_NULL || llama_vocab_is_eog(vocab, token)) break;
         output += common_token_to_piece(vocab, token, /*special*/ false);
         stats->generated_tokens++;
 
@@ -351,7 +369,7 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
 
         llama_batch batch = llama_batch_get_one(&token, 1);
         if (llama_decode(engine->ctx, batch) != 0) {
-            POKERSI_LOGE("decode failed after %d tokens", i);
+            if (!engine->cancelled.load()) POKERSI_LOGE("decode failed after %d tokens", i);
             llama_memory_clear(mem, true);
             engine->cached_tokens.clear();
             break;
