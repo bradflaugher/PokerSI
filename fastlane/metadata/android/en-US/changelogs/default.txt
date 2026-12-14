@@ -1,1 +1,1 @@
-Responsive pause menu: Sound and Music now use compact OFF / LOW / MED / HIGH controls, and landscape mode switches to a clean two-column layout with side-by-side Resume and Quit buttons so every setting fits without cramped scrolling.
+Snappier app startup: moved title-screen card-fan rendering and background housekeeping off the main thread so buttons respond immediately on launch. Also includes the redesigned responsive pause menu with a two-column landscape layout and unified OFF / LOW / MED / HIGH controls for Sound and Music.

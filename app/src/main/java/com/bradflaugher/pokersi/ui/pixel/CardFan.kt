@@ -8,7 +8,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -20,8 +22,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.bradflaugher.pokersi.engine.Card
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -44,21 +49,57 @@ object CardFanArt {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Fan>?) = size > 4
     }
 
+    private const val MARGIN = 6
+
     class Fan(val image: ImageBitmap, val glow: ImageBitmap)
 
-    /** [cards] fanned [degrees] apart, each [step] pixels from the last, the middle one upright. */
+    /** Cached fan if already rendered, else null (never blocks). */
     @Synchronized
-    fun fan(cards: List<Card>, degrees: Float = 7f, step: Int = 33, palette: PixelPalette = PixelPalette.Default): Fan =
-        cache.getOrPut(listOf(cards, degrees, step, palette)) {
-            val (image, glow) = build(cards, degrees, step, palette)
-            Fan(image.toImageBitmap(), glow.toImageBitmap())
+    fun fanIfCached(cards: List<Card>, degrees: Float = 7f, step: Int = 33, palette: PixelPalette = PixelPalette.Default): Fan? =
+        cache[listOf(cards, degrees, step, palette)]
+
+    /** Exact pixel-art size of the fanned cards, computed in O(N) without rendering any pixels. */
+    fun dimensions(count: Int, degrees: Float = 7f, step: Int = 33): IntSize {
+        if (count <= 0) return IntSize(1, 1)
+        val (w, h, _, _) = bounds(count, degrees, step)
+        return IntSize(w, h)
+    }
+
+    /** [cards] fanned [degrees] apart, each [step] pixels from the last, the middle one upright. */
+    fun fan(cards: List<Card>, degrees: Float = 7f, step: Int = 33, palette: PixelPalette = PixelPalette.Default): Fan {
+        val key = listOf(cards, degrees, step, palette)
+        synchronized(this) { cache[key]?.let { return it } }
+        val (image, glow) = build(cards, degrees, step, palette)
+        val created = Fan(image.toImageBitmap(), glow.toImageBitmap())
+        synchronized(this) { return cache.getOrPut(key) { created } }
+    }
+
+    private data class Bounds(val w: Int, val h: Int, val ox: Double, val oy: Double)
+
+    private fun bounds(count: Int, degrees: Float, step: Int): Bounds {
+        val mid = (count - 1) / 2f
+        var minX = Double.MAX_VALUE; var maxX = -Double.MAX_VALUE; var minY = Double.MAX_VALUE; var maxY = -Double.MAX_VALUE
+        for (i in 0 until count) {
+            val k = i - mid
+            val a = k * degrees * PI / 180.0
+            val cx = k * step.toDouble()
+            val cy = k * k * 2.0
+            for ((ox, oy) in listOf(-1 to -1, 1 to -1, -1 to 1, 1 to 1)) {
+                val x = ox * CardArt.W / 2.0
+                val y = oy * CardArt.H / 2.0
+                val rx = cx + x * cos(a) - y * sin(a)
+                val ry = cy + x * sin(a) + y * cos(a)
+                minX = min(minX, rx); maxX = max(maxX, rx); minY = min(minY, ry); maxY = max(maxY, ry)
+            }
         }
+        val w = ceil(maxX - minX).toInt() + MARGIN * 2
+        val h = ceil(maxY - minY).toInt() + MARGIN * 2
+        return Bounds(w, h, -minX + MARGIN, -minY + MARGIN)
+    }
 
     private fun build(cards: List<Card>, degrees: Float, step: Int, p: PixelPalette): Pair<PixelCanvas, PixelCanvas> {
         val n = cards.size
         val mid = (n - 1) / 2f
-        val margin = 6
-        // Bounds of every rotated card.
         val placed = cards.mapIndexed { i, card ->
             val k = i - mid
             val a = k * degrees * PI / 180.0
@@ -66,20 +107,7 @@ object CardFanArt {
             val cy = k * k * 2.0
             Triple(card, a, cx to cy)
         }
-        var minX = Double.MAX_VALUE; var maxX = -Double.MAX_VALUE; var minY = Double.MAX_VALUE; var maxY = -Double.MAX_VALUE
-        for ((_, a, c) in placed) {
-            for ((ox, oy) in listOf(-1 to -1, 1 to -1, -1 to 1, 1 to 1)) {
-                val x = ox * CardArt.W / 2.0
-                val y = oy * CardArt.H / 2.0
-                val rx = c.first + x * cos(a) - y * sin(a)
-                val ry = c.second + x * sin(a) + y * cos(a)
-                minX = min(minX, rx); maxX = max(maxX, rx); minY = min(minY, ry); maxY = max(maxY, ry)
-            }
-        }
-        val w = ceil(maxX - minX).toInt() + margin * 2
-        val h = ceil(maxY - minY).toInt() + margin * 2
-        val ox = -minX + margin
-        val oy = -minY + margin
+        val (w, h, ox, oy) = bounds(n, degrees, step)
         val out = PixelCanvas(w, h)
         val shadow = p.ink.copy(alpha = 0.55f).toArgb()
         for ((card, a, c) in placed) {
@@ -177,8 +205,18 @@ fun PixelCardFan(
     contentDescription: String? = null,
 ) {
     val palette = LocalPixelPalette.current
-    val fan = remember(cards, degrees, palette) { CardFanArt.fan(cards, degrees, palette = palette) }
     val animated = PixelTheme.animated
+    val artSize = remember(cards.size, degrees) { CardFanArt.dimensions(cards.size, degrees) }
+    val cached = remember(cards, degrees, palette) {
+        if (animated) CardFanArt.fanIfCached(cards, degrees, palette = palette)
+        else CardFanArt.fan(cards, degrees, palette = palette)
+    }
+    // Render the 8x RotSprite fan off the main thread on live launches so TitleScreen accepts taps immediately.
+    val fan by produceState(initialValue = cached, cards, degrees, palette, animated) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) { CardFanArt.fan(cards, degrees, palette = palette) }
+        }
+    }
     val t = if (animated) {
         rememberInfiniteTransition(label = "fan").animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(3600, easing = LinearEasing)), label = "t")
     } else remember { mutableFloatStateOf(0f) }
@@ -189,15 +227,16 @@ fun PixelCardFan(
     Canvas(
         modifier.then(spoken).layout { m, _ ->
             val s = integerScale(cardWidth.toPx(), CardArt.W)
-            val pl = m.measure(Constraints.fixed(fan.image.width * s, fan.image.height * s))
+            val pl = m.measure(Constraints.fixed(artSize.width * s, artSize.height * s))
             layout(pl.width, pl.height) { pl.place(0, 0) }
         },
     ) {
-        val s = integerScale(size.width / fan.image.width * CardArt.W, CardArt.W)
+        val rendered = fan ?: return@Canvas
+        val s = integerScale(size.width / artSize.width * CardArt.W, CardArt.W)
         // Bob by whole art pixels only, so the art stays on its grid.
         val bob = (sin(t.value) * 1.4f).roundToInt() * s
         val at = IntOffset(0, bob)
-        if (highlighted) drawPixelArt(fan.glow, at, s, alpha = pulse.value)
-        drawPixelArt(fan.image, at, s)
+        if (highlighted) drawPixelArt(rendered.glow, at, s, alpha = pulse.value)
+        drawPixelArt(rendered.image, at, s)
     }
 }

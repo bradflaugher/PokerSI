@@ -65,4 +65,12 @@ class PixelDesignTest {
         assertTrue(PixelPalette.HighContrast.highContrast)
         assertFalse(PixelPalette.Default.highContrast)
     }
+
+    @Test
+    fun cardFanDimensionsArePositiveAndGrowWithCount() {
+        val five = CardFanArt.dimensions(5)
+        val three = CardFanArt.dimensions(3)
+        assertTrue("five-card fan is wider than three-card fan: $five vs $three", five.width > three.width)
+        assertTrue("fan height is at least one card tall: $five", five.height >= CardArt.H)
+    }
 }

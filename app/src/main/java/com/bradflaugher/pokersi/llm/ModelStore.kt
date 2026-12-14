@@ -255,7 +255,7 @@ class ModelStore private constructor(context: Context) {
          * file name): their download jobs and partial files, which nothing would otherwise
          * show, resume or delete. Run once at app start, before an old job can finish.
          */
-        suspend fun retireLeftovers(context: Context) {
+        suspend fun retireLeftovers(context: Context) = withContext(Dispatchers.IO) {
             val app = context.applicationContext
             // Housekeeping only: a failure here (say, WorkManager unavailable) must not stop the app.
             try {
@@ -263,11 +263,9 @@ class ModelStore private constructor(context: Context) {
             } catch (e: Exception) {
                 Log.w(TAG, "can't retire old download jobs", e)
             }
-            withContext(Dispatchers.IO) {
-                val dir = downloadDir(app)
-                orphanParts(dir.list()?.toList().orEmpty(), ModelCatalog.models.map { it.fileName }.toSet())
-                    .forEach { File(dir, it).delete() }
-            }
+            val dir = downloadDir(app)
+            orphanParts(dir.list()?.toList().orEmpty(), ModelCatalog.models.map { it.fileName }.toSet())
+                .forEach { File(dir, it).delete() }
         }
 
         /** Partial downloads (in [downloadDir]) of files no catalog entry has any more. */

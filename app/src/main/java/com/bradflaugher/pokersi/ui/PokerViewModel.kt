@@ -19,6 +19,7 @@ import com.bradflaugher.pokersi.game.Stats
 import com.bradflaugher.pokersi.llm.ModelStore
 import com.bradflaugher.pokersi.run.RunPhase
 import com.bradflaugher.pokersi.run.RunState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,7 +58,8 @@ class PokerViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         // Before an old download job can finish: drop leftovers of models replaced in the catalog.
-        viewModelScope.launch { ModelStore.retireLeftovers(app) }
+        // Runs on IO so WorkManager startup never blocks the main thread on cold launch.
+        viewModelScope.launch(Dispatchers.IO) { ModelStore.retireLeftovers(app) }
         // The console records nothing unless it is switched on (and forgets everything when switched off).
         viewModelScope.launch {
             settings.debugConsole.collect { on ->
