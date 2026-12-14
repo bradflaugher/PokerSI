@@ -166,7 +166,9 @@ fun PokerSiApp(vm: PokerViewModel) {
                 }
                 BackHandler(enabled = vm.backStack.size > 1 && vm.backStack.last() !in setOf(Screen.Table, Screen.Run)) { vm.back() }
                 // The tour, over the title on first launch (or wherever TAKE THE TOUR was tapped).
-                if (touring && booted) TourOverlay(onDismiss = vm::dismissTips)
+                // On a cold start it is put together under the boot screen, so it is ready to
+                // tap the moment that lifts; until then it is out of reach (touch, Back, TalkBack).
+                if (touring) TourOverlay(onDismiss = { if (booted) vm.dismissTips() }, modifier = Modifier.modalBehind(!booted))
                 BootOverlay(visible = !booted, brainLabel = bootLabel, onReady = vm::finishBoot)
                 if (debug) {
                     val entries by AiLog.entries.collectAsStateWithLifecycle()

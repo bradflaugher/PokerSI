@@ -162,6 +162,13 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
   share" nags, and no email addresses in the app: feedback goes to GitHub
   issues. `InvariantsTest` checks this, the permissions and that only the
   launcher activity is exported.
+- **What you can see, you can tap.** The cold-start boot screen
+  (`BootOverlay`) takes taps only while it hides the menu. The moment boot
+  is done its fade-out is only paint and the menu under it is live, and it
+  does not finish until the UI thread is keeping up with frames. The title
+  (and, on first launch, the tour) are composed under it, so nothing heavy
+  is left for the moment it lifts. `ColdStartTest` steps a whole cold start
+  frame by frame to hold this.
 - The first-run tour must never block: SKIP, Back, or a tap outside its
   panel closes it (a tap on the panel turns the page), and SETTINGS >
   REPLAY TOUR or HOW TO > TAKE THE TOUR brings it back. Launching with the
