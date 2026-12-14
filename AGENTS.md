@@ -163,7 +163,13 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
   share" nags, and no email addresses in the app: feedback goes to GitHub
   issues. `InvariantsTest` checks this, the permissions and that only the
   launcher activity is exported.
-- **What you can see, you can tap.** The cold-start boot screen
+- **What you can see, you can tap.** The manifest starts `MainActivity`
+  in portrait and `MainActivity.unlockRotation` gives rotation back after
+  boot (at once on large screens). Both halves are needed: Play services'
+  Game Dashboard lays a full-screen overlay over every `appCategory="game"`
+  app at cold start, and for an activity with no declared orientation it
+  swallowed every tap for two seconds with the menu on screen
+  (`InvariantsTest` holds it). The cold-start boot screen
   (`BootOverlay`) takes taps only while it hides the menu. The moment boot
   is done its fade-out is only paint and the menu under it is live. It
   waits a moment for the engine (`LlamaEngine.starting`, capped at

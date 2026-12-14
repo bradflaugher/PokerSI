@@ -39,8 +39,17 @@
         <!-- Compose handles every configuration change in place: rotating, folding,
              resizing a window or plugging in a keyboard never restarts the activity,
              so a hand in play (and a model mid-thought) is never interrupted. -->
+        <!-- screenOrientation="portrait" is only how the activity STARTS; MainActivity
+             lifts it straight after boot, so the app still rotates and resizes freely.
+             Without a declared orientation, Google Play services' Game Dashboard (which
+             lays a full-screen overlay over every app whose appCategory is "game") waits
+             two seconds for "orientation stability" at each cold start and swallows every
+             tap meanwhile, with the menu on screen. With one that matches the screen it
+             lets touches through at once. InvariantsTest holds this. -->
         <activity
             android:name=".MainActivity"
+            android:screenOrientation="portrait"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|keyboard|keyboardHidden|navigation|fontScale|fontWeightAdjustment|layoutDirection|locale|colorMode|touchscreen"
             android:exported="true">
             <!-- Below this, a freeform or split-screen window can't fit the table. -->

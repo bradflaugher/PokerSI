@@ -1,5 +1,6 @@
 package com.bradflaugher.pokersi
 
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Choreographer
@@ -35,7 +36,24 @@ class MainActivity : ComponentActivity() {
             CardArt.prewarm()
         }
         setContent { PokerSiApp(vm) }
+        unlockRotation()
         if (savedInstanceState == null) traceStartup()
+    }
+
+    /**
+     * The manifest starts the activity in portrait only so that Play services' Game
+     * Dashboard overlay lets touches through at once (see the manifest); this gives
+     * rotation back. A phone waits for the boot screen to lift, well after the overlay
+     * has made up its mind. A tablet, foldable or desktop window, which may well start
+     * in landscape, gets it back straight away.
+     */
+    private fun unlockRotation() {
+        val unlock = { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        if (resources.configuration.smallestScreenWidthDp >= LARGE_SCREEN_DP) return unlock()
+        lifecycleScope.launch {
+            vm.booted.first { it }
+            unlock()
+        }
     }
 
     /** With the debug console on, notes this cold start in it (see [StartupTrace]). */
@@ -92,6 +110,9 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        /** From this smallest width (dp) up the screen is a tablet's, not a phone's. */
+        private const val LARGE_SCREEN_DP = 600
+
         /** `am start --ez com.bradflaugher.pokersi.SKIP_TIPS true`: open without the first-run tips. */
         const val EXTRA_SKIP_TIPS = "com.bradflaugher.pokersi.SKIP_TIPS"
     }

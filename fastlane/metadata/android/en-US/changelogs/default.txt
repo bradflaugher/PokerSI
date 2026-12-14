@@ -1,1 +1,1 @@
-Fixed: after a cold start the title menu could ignore taps for a moment while the AI model was still loading. The startup screen now stays up until the model is ready, so the menu takes a tap the instant you see it.
+Fixed: on Pixel phones the title menu ignored taps for about two seconds after a cold start (the system's game overlay was holding them). The menu now takes a tap the instant you see it.
