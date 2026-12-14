@@ -320,13 +320,16 @@ class SettingsCallbacks(
 fun SettingsScreen(settings: SettingsUi, callbacks: SettingsCallbacks, modifier: Modifier = Modifier) {
     val p = PixelTheme.palette
     var confirmReset by rememberSaveable { mutableStateOf(false) }
-    // A new volume plays a chip at that volume (its button stays quiet, so the chip is all you hear).
+    // A new sound level plays a chip at that volume (its button stays quiet, so the chip is all you hear).
     val sound = LocalSoundPlayer.current
-    var heardVolume by remember { mutableStateOf(settings.volume) }
-    LaunchedEffect(settings.volume) {
-        if (settings.volume != heardVolume) sound.play(Sfx.Chip)
-        heardVolume = settings.volume
+    var heardSound by remember { mutableStateOf(settings.sound to settings.volume) }
+    LaunchedEffect(settings.sound, settings.volume) {
+        if (settings.sound && (settings.sound to settings.volume) != heardSound) sound.play(Sfx.Chip)
+        heardSound = settings.sound to settings.volume
     }
+    val volumeChoices = remember { listOf<SoundVolume?>(null) + SoundVolume.entries }
+    val soundChoice: SoundVolume? = if (settings.sound) settings.volume else null
+    val musicChoice: SoundVolume? = if (settings.music) settings.musicVolume else null
     ArcadeScreen(modifier.modalBehind(confirmReset && settings.hasSavedRun)) {
         Column(Modifier.fillMaxSize()) {
             ArcadeTopBar("SETTINGS", callbacks.onBack)
@@ -350,18 +353,32 @@ fun SettingsScreen(settings: SettingsUi, callbacks: SettingsCallbacks, modifier:
                 }
                 PixelPanel(Modifier.readable(), title = "SOUND & FEEL", paddingUnits = 2) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ToggleRow("SOUND", "Chiptune bleeps", settings.sound, callbacks.onSound)
-                        ChoiceSetting("SOUND VOLUME", if (settings.sound) "How loud the bleeps are" else "Switch SOUND on to choose") {
-                            ChoiceRow(SoundVolume.entries, settings.volume, { it.label }, callbacks.onVolume, enabled = settings.sound, sound = null)
+                        ChoiceSetting("SOUND", "Chiptune bleeps") {
+                            ChoiceRow(
+                                volumeChoices,
+                                soundChoice,
+                                { it?.label ?: "OFF" },
+                                { picked ->
+                                    if (picked == null) callbacks.onSound(false)
+                                    else { callbacks.onVolume(picked); callbacks.onSound(true) }
+                                },
+                                sound = null,
+                            )
                         }
-                        ToggleRow("MUSIC", "Background music", settings.music, callbacks.onMusic)
-                        if (settings.music) {
-                            ChoiceSetting("MUSIC STYLE", "Casino lounge jazz or upbeat AI techno") {
-                                ChoiceRow(MusicTrack.entries, settings.musicTrack, { it.label }, callbacks.onMusicTrack)
-                            }
+                        ChoiceSetting("MUSIC", "Background music") {
+                            ChoiceRow(
+                                volumeChoices,
+                                musicChoice,
+                                { it?.label ?: "OFF" },
+                                { picked ->
+                                    if (picked == null) callbacks.onMusic(false)
+                                    else { callbacks.onMusicVolume(picked); callbacks.onMusic(true) }
+                                },
+                                sound = null,
+                            )
                         }
-                        ChoiceSetting("MUSIC VOLUME", if (settings.music) "How loud the background music is" else "Switch MUSIC on to choose") {
-                            ChoiceRow(SoundVolume.entries, settings.musicVolume, { it.label }, callbacks.onMusicVolume, enabled = settings.music, sound = null)
+                        ChoiceSetting("MUSIC STYLE", if (settings.music) "Casino lounge jazz or upbeat AI techno" else "Switch MUSIC on to choose") {
+                            ChoiceRow(MusicTrack.entries, settings.musicTrack, { it.label }, callbacks.onMusicTrack, enabled = settings.music)
                         }
                         ToggleRow("HAPTICS", "Buzz on buttons", settings.haptics, callbacks.onHaptics)
                         ChoiceSetting("TABLE FELT", "Pick the cloth behind the table") {

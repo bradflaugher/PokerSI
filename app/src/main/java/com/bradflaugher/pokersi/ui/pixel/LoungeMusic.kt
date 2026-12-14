@@ -72,7 +72,12 @@ class LoungeMusic(
         var audioTrack: AudioTrack? = null
         try {
             var currentTrack = track
-            var pcm = cache.getOrPut(currentTrack) { LoungeSynth.renderLoop(currentTrack) }
+            if (!cache.containsKey(currentTrack)) {
+                // Brief grace period + low priority during one-time PCM synthesis so cold launch stays responsive.
+                Thread.sleep(STARTUP_SYNTH_DELAY_MS)
+                if (closed || !enabled || !playing) return
+            }
+            var pcm = renderCached(currentTrack)
             if (pcm.isEmpty() || closed || !enabled || !playing) return
             val chunk = ShortArray(CHUNK)
             var fade = 0f
@@ -83,7 +88,7 @@ class LoungeMusic(
                 val wantedTrack = track
                 if (wantedTrack != currentTrack) {
                     currentTrack = wantedTrack
-                    pcm = cache.getOrPut(currentTrack) { LoungeSynth.renderLoop(currentTrack) }
+                    pcm = renderCached(currentTrack)
                     cursor = 0
                     fade = 0f
                 }
@@ -118,6 +123,18 @@ class LoungeMusic(
         }
     }
 
+    private fun renderCached(track: MusicTrack): ShortArray {
+        cache[track]?.let { return it }
+        val current = Thread.currentThread()
+        val prev = current.priority
+        current.priority = Thread.MIN_PRIORITY
+        return try {
+            cache.getOrPut(track) { LoungeSynth.renderLoop(track) }
+        } finally {
+            current.priority = prev
+        }
+    }
+
     private fun newTrack(): AudioTrack {
         val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         return AudioTrack.Builder()
@@ -142,6 +159,7 @@ class LoungeMusic(
     companion object {
         const val RATE = ChiptuneSound.RATE
         private const val CHUNK = 1024
+        private const val STARTUP_SYNTH_DELAY_MS = 250L
         // ~90 ms fade in/out at 22050 Hz.
         private const val FADE_STEP = 1f / (RATE * 0.09f)
     }

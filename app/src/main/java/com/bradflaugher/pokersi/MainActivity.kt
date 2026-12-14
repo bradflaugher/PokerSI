@@ -11,6 +11,7 @@ import com.bradflaugher.pokersi.ui.PokerSiApp
 import com.bradflaugher.pokersi.ui.PokerViewModel
 import com.bradflaugher.pokersi.ui.pixel.CardArt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -20,8 +21,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (intent.getBooleanExtra(EXTRA_SKIP_TIPS, false)) vm.skipTips()
-        // Draw the 52 faces and the back off the main thread, so the first deal doesn't stutter.
-        lifecycleScope.launch(Dispatchers.Default) { CardArt.prewarm() }
+        // Draw the 52 faces and the back off the main thread after cold start settles,
+        // so it never competes with initial title-screen frames or first taps.
+        lifecycleScope.launch(Dispatchers.Default) {
+            delay(1_200L)
+            CardArt.prewarm()
+        }
         setContent { PokerSiApp(vm) }
     }
 
