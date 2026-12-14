@@ -449,7 +449,7 @@ private fun AboutPanel(version: String, callbacks: SettingsCallbacks) {
 
 /** A setting with a few choices: a title and subtitle like [ToggleRow]'s, the choices under them. */
 @Composable
-internal fun ChoiceSetting(title: String, subtitle: String, choices: @Composable () -> Unit) {
+private fun ChoiceSetting(title: String, subtitle: String, choices: @Composable () -> Unit) {
     val p = PixelTheme.palette
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         PixelText(title, Modifier.semantics { heading() }, style = PixelType.Small, color = p.yellow)
@@ -460,7 +460,7 @@ internal fun ChoiceSetting(title: String, subtitle: String, choices: @Composable
 }
 
 @Composable
-internal fun ToggleRow(title: String, subtitle: String, on: Boolean, onChange: (Boolean) -> Unit) {
+private fun ToggleRow(title: String, subtitle: String, on: Boolean, onChange: (Boolean) -> Unit) {
     val p = PixelTheme.palette
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

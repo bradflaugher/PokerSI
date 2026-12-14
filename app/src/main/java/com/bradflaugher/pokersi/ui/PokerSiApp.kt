@@ -5,9 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,6 +28,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,13 +56,13 @@ import com.bradflaugher.pokersi.ui.pixel.LARGER_TEXT_SCALE
 import com.bradflaugher.pokersi.ui.pixel.Mood
 import com.bradflaugher.pokersi.ui.pixel.formatChips
 import com.bradflaugher.pokersi.ui.pixel.PixelTheme
+import com.bradflaugher.pokersi.ui.pixel.PixelText
 import com.bradflaugher.pokersi.ui.pixel.PixelType
 import com.bradflaugher.pokersi.ui.pixel.Sfx
 import com.bradflaugher.pokersi.ui.pixel.rememberChiptuneSound
 import com.bradflaugher.pokersi.ui.pixel.rememberLoungeMusic
 import com.bradflaugher.pokersi.ui.screens.BodyText
 import com.bradflaugher.pokersi.ui.screens.ChoiceRow
-import com.bradflaugher.pokersi.ui.screens.ChoiceSetting
 import com.bradflaugher.pokersi.ui.screens.ChooseTableScreen
 import com.bradflaugher.pokersi.ui.screens.ConfirmDialog
 import com.bradflaugher.pokersi.ui.screens.DebugConsole
@@ -80,7 +85,6 @@ import com.bradflaugher.pokersi.ui.screens.TableScreen
 import com.bradflaugher.pokersi.ui.screens.TitleCallbacks
 import com.bradflaugher.pokersi.ui.screens.TitleScreen
 import com.bradflaugher.pokersi.ui.screens.StatsScreen
-import com.bradflaugher.pokersi.ui.screens.ToggleRow
 import com.bradflaugher.pokersi.ui.screens.TourOverlay
 import com.bradflaugher.pokersi.ui.screens.modalBehind
 import com.bradflaugher.pokersi.ui.screens.onAnyTouch
@@ -441,8 +445,6 @@ internal fun TableMenu(settings: Settings, onResume: () -> Unit, onQuit: () -> U
     val musicTrack by settings.musicTrack.collectAsStateWithLifecycle()
     val musicVolume by settings.musicVolume.collectAsStateWithLifecycle()
     val tableFelt by settings.tableFelt.collectAsStateWithLifecycle()
-    val tableTalk by settings.tableTalk.collectAsStateWithLifecycle()
-    val fastFold by settings.fastFold.collectAsStateWithLifecycle()
 
     // Preview the new bleep volume immediately with a chip click (same as SettingsScreen).
     val player = LocalSoundPlayer.current
@@ -452,44 +454,64 @@ internal fun TableMenu(settings: Settings, onResume: () -> Unit, onQuit: () -> U
         heardVolume = volume
     }
 
-    Box(Modifier.fillMaxSize().background(Color(0xB0000000)), contentAlignment = Alignment.Center) {
-        PixelPanel(Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(20.dp), title = "PAUSED", paddingUnits = 2) {
+    Box(
+        Modifier.fillMaxSize().background(Color(0xB0000000)).safeDrawingPadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+        PixelPanel(Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(16.dp), title = "PAUSED", paddingUnits = 2) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    ChoiceSetting("GAME SPEED", "How fast the table moves") {
-                        ChoiceRow(GameSpeed.entries, speed, { it.label }, settings::setSpeed)
+                    PauseLabel("GAME SPEED")
+                    ChoiceRow(GameSpeed.entries, speed, { it.label }, settings::setSpeed)
+
+                    PauseToggle("SOUND", sound, settings::setSound)
+                    if (sound) {
+                        ChoiceRow(SoundVolume.entries, volume, { it.label }, settings::setVolume, sound = null)
                     }
-                    ToggleRow("SOUND", "Chiptune bleeps", sound, settings::setSound)
-                    ChoiceSetting("SOUND VOLUME", if (sound) "How loud the bleeps are" else "Switch SOUND on to choose") {
-                        ChoiceRow(SoundVolume.entries, volume, { it.label }, settings::setVolume, enabled = sound, sound = null)
-                    }
-                    ToggleRow("MUSIC", "Background music", music, settings::setMusic)
+
+                    PauseToggle("MUSIC", music, settings::setMusic)
                     if (music) {
-                        ChoiceSetting("MUSIC STYLE", "Casino lounge jazz or upbeat AI techno") {
-                            ChoiceRow(MusicTrack.entries, musicTrack, { it.label }, settings::setMusicTrack)
+                        ChoiceRow(MusicTrack.entries, musicTrack, { it.label }, settings::setMusicTrack)
+                        ChoiceRow(SoundVolume.entries, musicVolume, { it.label }, settings::setMusicVolume, sound = null)
+                    }
+
+                    PauseLabel("TABLE FELT")
+                    Column(verticalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
+                        TableFelt.entries.chunked(2).forEach { row ->
+                            ChoiceRow(row, tableFelt, { it.label }, settings::setTableFelt)
                         }
                     }
-                    ChoiceSetting("MUSIC VOLUME", if (music) "How loud the background music is" else "Switch MUSIC on to choose") {
-                        ChoiceRow(SoundVolume.entries, musicVolume, { it.label }, settings::setMusicVolume, enabled = music, sound = null)
-                    }
-                    ChoiceSetting("TABLE FELT", "Pick the cloth behind the table") {
-                        Column(verticalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
-                            TableFelt.entries.chunked(2).forEach { row ->
-                                ChoiceRow(row, tableFelt, { it.label }, settings::setTableFelt)
-                            }
-                        }
-                    }
-                    ToggleRow("TABLE TALK", "Opponents chat in speech bubbles", tableTalk, settings::setTableTalk)
-                    ToggleRow("FAST FOLD", "Once you fold, the rest of the hand plays out at once", fastFold, settings::setFastFold)
                 }
                 PixelButton("RESUME", onResume, Modifier.fillMaxWidth(), variant = PixelButtonVariant.Call)
                 PixelButton("QUIT TO MENU", onQuit, Modifier.fillMaxWidth(), variant = PixelButtonVariant.Deal, textStyle = PixelType.Small)
                 BodyText(if (inRun) "Your tour is saved. Quitting mid-hand folds the hand." else "Your chips at this table are lost.", small = true)
             }
         }
+    }
+}
+
+@Composable
+private fun PauseLabel(title: String) {
+    PixelText(title, style = PixelType.Small, color = PixelTheme.palette.yellow)
+}
+
+@Composable
+private fun PauseToggle(title: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PixelText(title, Modifier.weight(1f), style = PixelType.Small, color = PixelTheme.palette.yellow)
+        PixelButton(
+            if (on) "ON" else "OFF",
+            { onChange(!on) },
+            Modifier.semantics {
+                contentDescription = title.lowercase().replaceFirstChar(Char::uppercase)
+                stateDescription = if (on) "On" else "Off"
+            },
+            variant = if (on) PixelButtonVariant.Call else PixelButtonVariant.Gray,
+            textStyle = PixelType.Small,
+        )
     }
 }
 
