@@ -54,7 +54,7 @@ class Settings(private val prefs: SharedPreferences) {
         if (prefs.contains(KEY_MUSIC_VOLUME)) {
             prefs.getString(KEY_MUSIC_VOLUME, null)?.let { s -> SoundVolume.entries.firstOrNull { it.name == s } } ?: SoundVolume.HIGH
         } else {
-            _volume.value
+            _volume.value.also { prefs.edit { putString(KEY_MUSIC_VOLUME, it.name) } }
         },
     )
     private val _tableFelt = MutableStateFlow(

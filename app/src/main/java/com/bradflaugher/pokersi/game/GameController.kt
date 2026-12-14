@@ -886,7 +886,8 @@ class GameController(
         val decision = reply.decision
         thinkingSeat = null
         streamingSeat = null
-        val raw = reply.say?.takeIf { talks }
+        val talksNow = tableTalk.value
+        val raw = reply.say?.takeIf { talksNow }
         val say = raw?.let(blur)?.let(::tidySay)
         if (say != null && HandBlur.blurred(say)) {
             val name = ctx.seats.firstOrNull { it.seat == seat }?.name ?: "Seat $seat"
@@ -900,7 +901,7 @@ class GameController(
         } else {
             // A line that streamed and was then dropped (a repeat) must not linger.
             removeChatter(seat)
-            if (talks && !outOfIt(h) && clockMs() >= talkCooldownUntilMs) pendingBotTalk = PendingBotTalk(seat, h, ctx)
+            if (talksNow && !outOfIt(h) && clockMs() >= talkCooldownUntilMs) pendingBotTalk = PendingBotTalk(seat, h, ctx)
         }
         h.apply(seat, decision, say)
     }

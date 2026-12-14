@@ -89,10 +89,16 @@ class SettingsTest {
         assertEquals(SoundVolume.LOW, migrated.volume.value)
         assertEquals(SoundVolume.LOW, migrated.musicVolume.value)
 
-        // Changing one does not affect the other.
-        migrated.setMusicVolume(SoundVolume.HIGH)
-        assertEquals(SoundVolume.LOW, migrated.volume.value)
-        assertEquals(SoundVolume.HIGH, migrated.musicVolume.value)
+        // Changing only sound volume persists independently across restarts.
+        migrated.setVolume(SoundVolume.HIGH)
+        val reloaded = Settings(prefs)
+        assertEquals(SoundVolume.HIGH, reloaded.volume.value)
+        assertEquals(SoundVolume.LOW, reloaded.musicVolume.value)
+
+        // Changing music volume does not affect sound volume.
+        reloaded.setMusicVolume(SoundVolume.MED)
+        assertEquals(SoundVolume.HIGH, reloaded.volume.value)
+        assertEquals(SoundVolume.MED, reloaded.musicVolume.value)
 
         // Unknown music_volume falls back to HIGH.
         prefs.edit().putString("music_volume", "ELEVEN").commit()
