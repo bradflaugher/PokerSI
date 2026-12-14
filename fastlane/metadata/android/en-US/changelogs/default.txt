@@ -1,1 +1,1 @@
-Fixed: after a cold start, the title menu's buttons ignored taps for a moment while the startup screen faded out. The menu now takes a tap the instant you can see it.
+Fixed: after a cold start the title menu could ignore taps for a moment while the AI model was still loading. The startup screen now stays up until the model is ready, so the menu takes a tap the instant you see it.

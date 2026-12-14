@@ -63,6 +63,7 @@ class BootOverlayTest {
                     BootOverlay(
                         visible = !ready,
                         brainLabel = "LOADING GENARO POKER 0.6B…",
+                        busy = true,
                         onReady = { ready = true },
                         minDisplayMs = 200L,
                         maxWaitMs = 500L,
@@ -107,5 +108,39 @@ class BootOverlayTest {
         mainClock.advanceTimeByFrame()
         onNodeWithTag("menu").performTouchInput { click() }
         assertEquals("the menu is live while the boot screen fades", 1, taps)
+    }
+
+    @Test
+    fun staysUpWhileTheEngineIsStartingAndLiftsOnceItHasSettled() = runComposeUiTest {
+        var ready by mutableStateOf(false)
+        var starting by mutableStateOf(true)
+        mainClock.autoAdvance = false
+        setContent {
+            CompositionLocalProvider(LocalPixelRenderMode provides PixelRenderMode.Animated) {
+                PixelTheme {
+                    // No "LOADING" label yet: the engine is still loading its native libraries.
+                    BootOverlay(
+                        visible = !ready,
+                        brainLabel = "HOUSE BOT",
+                        busy = starting,
+                        onReady = { ready = true },
+                        minDisplayMs = 200L,
+                        maxWaitMs = 60_000L,
+                    )
+                }
+            }
+        }
+        // Well past the minimum hold (and the card art, which renders on another thread).
+        repeat(30) {
+            mainClock.advanceTimeBy(100L)
+            Thread.sleep(20L)
+        }
+        assertFalse("the menu stays covered while the model loads", ready)
+
+        starting = false
+        waitUntil(timeoutMillis = 5_000L) {
+            mainClock.advanceTimeBy(100L)
+            ready
+        }
     }
 }

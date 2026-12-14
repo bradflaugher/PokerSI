@@ -1,17 +1,23 @@
 package com.bradflaugher.pokersi
 
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.Choreographer
 import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
+import com.bradflaugher.pokersi.debug.AiLog
+import com.bradflaugher.pokersi.debug.StartupTrace
 import com.bradflaugher.pokersi.ui.PokerSiApp
 import com.bradflaugher.pokersi.ui.PokerViewModel
 import com.bradflaugher.pokersi.ui.pixel.CardArt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -28,6 +34,37 @@ class MainActivity : ComponentActivity() {
             CardArt.prewarm()
         }
         setContent { PokerSiApp(vm) }
+        if (savedInstanceState == null) traceStartup()
+    }
+
+    /** With the debug console on, notes this cold start in it (see [StartupTrace]). */
+    private fun traceStartup() {
+        // Reading the setting makes the view model, which switches the console's log on.
+        if (!vm.settings.debugConsole.value || !AiLog.enabled) return
+        StartupTrace.begin(SystemClock.uptimeMillis())
+        val choreographer = Choreographer.getInstance()
+        choreographer.postFrameCallback(object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (StartupTrace.frame(SystemClock.uptimeMillis())) choreographer.postFrameCallback(this)
+            }
+        })
+        lifecycleScope.launch {
+            vm.brains.starting.first { !it }
+            StartupTrace.mark("engine settled (${vm.brains.label.value})", SystemClock.uptimeMillis())
+        }
+        lifecycleScope.launch {
+            vm.booted.first { it }
+            StartupTrace.mark("boot screen lifted, menu live", SystemClock.uptimeMillis())
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val action = ev.actionMasked
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
+            val now = SystemClock.uptimeMillis()
+            StartupTrace.touch(action == MotionEvent.ACTION_DOWN, now - ev.eventTime, now)
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     /** A hardware keyboard's backtick opens the debug console, as in Quake (when it is enabled). */

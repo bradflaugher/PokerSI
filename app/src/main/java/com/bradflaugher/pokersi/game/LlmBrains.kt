@@ -27,6 +27,8 @@ class LlmBrains(private val engine: LlamaEngine, scope: CoroutineScope) : Oppone
         .map(::labelFor)
         .stateIn(scope, SharingStarted.Eagerly, labelFor(engine.state.value))
 
+    override val starting: StateFlow<Boolean> get() = engine.starting
+
     override fun agentFor(seat: Int, opponent: OpponentProfile, fallback: PlayerAgent, talk: TableTalk, talks: () -> Boolean): PlayerAgent {
         // Seeded afresh at every table, so a familiar face doesn't replay the same talk.
         val llm = LlmAgent(engine, opponent.toPersona(), fallback, talk, random = Random(opponent.avatarSeed xor System.nanoTime()), talks = talks)

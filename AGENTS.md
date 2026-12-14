@@ -44,6 +44,7 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
   - `debug/` — `AiLog`, the debug console's bounded (400 entries),
     thread-safe ring buffer: prompts, grammars, streaming replies, timings,
     parsed and coerced decisions, fallbacks, engine and table events.
+    `StartupTrace` adds what a cold start did.
   - `engine/` — the poker. **Pure Kotlin, no `android.*` imports**, fully
     unit-tested. Cards and seeded decks, the hand evaluator (high hands,
     best 5 of N, Omaha's exactly-two rule, short-deck ranking), every
@@ -164,8 +165,13 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
   launcher activity is exported.
 - **What you can see, you can tap.** The cold-start boot screen
   (`BootOverlay`) takes taps only while it hides the menu. The moment boot
-  is done its fade-out is only paint and the menu under it is live, and it
-  does not finish until the UI thread is keeping up with frames. The title
+  is done its fade-out is only paint and the menu under it is live. It
+  stays up until the engine has settled (`LlamaEngine.starting`: native
+  libraries and the remembered model loaded; a load maps and reads the
+  whole file, which slows every thread, so a menu shown mid-load ignores
+  taps), capped at `MAX_BOOT_MS`, and until the UI thread is keeping up
+  with frames. With the debug console on, `StartupTrace` notes each cold
+  start in it (menu live, engine settled, UI stalls, late touches). The title
   (and, on first launch, the tour) are composed under it, so nothing heavy
   is left for the moment it lifts. `ColdStartTest` steps a whole cold start
   frame by frame to hold this.
