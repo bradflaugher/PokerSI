@@ -31,6 +31,7 @@ object OpponentGenerator {
         bio = persona.bio,
         catchphrase = persona.catchphrase,
         voice = persona.voice,
+        greeting = persona.greeting,
     )
 
     /** The name of the House Bot preset closest to the persona's traits ("Nit", "Maniac"...). */

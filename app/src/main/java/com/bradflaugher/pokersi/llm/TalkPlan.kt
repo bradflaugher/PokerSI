@@ -49,7 +49,6 @@ data class TalkPlan(
 
         private val inCharacter = listOf(
             "Brag about yourself, in character.",
-            "Complain about your luck tonight, in character.",
             "Make a bold prediction about this hand.",
             "Tell a tiny poker joke in your voice.",
             "Mention something from your life story.",
@@ -57,6 +56,8 @@ data class TalkPlan(
             "Act worried, or act confident: keep them guessing.",
             "Say how you feel about the stakes, in character.",
         )
+
+        private const val LUCK_COMPLAINT = "Complain about your luck tonight, in character."
 
         /**
          * Plans the talk for [persona]'s turn in [context], from what [talk]
@@ -73,6 +74,7 @@ data class TalkPlan(
             val me = persona.name
             val others = talk.recent(OTHERS_SHOWN * 3).filter { it.speaker != me }.takeLast(OTHERS_SHOWN)
             val mine = talk.saidBy(me, MINE_SHOWN)
+            val anyAction = hasAnyAction(context)
             // (kind, weight, text): the text is only built for the pick.
             val options = mutableListOf<Triple<String, Double, () -> String>>()
 
@@ -87,18 +89,23 @@ data class TalkPlan(
                     val live = rivals.filter { !it.folded }.ifEmpty { rivals }
                     val s = live[random.nextInt(live.size)]
                     val who = display(s.name)
+                    // Posting a mandatory blind isn't a voluntary bet to tease about.
+                    val voluntaryBet = s.betThisRound > 0 && (context.board.isNotEmpty() || s.betThisRound > context.bigBlind)
                     when {
                         s.folded -> "Tease $who for folding."
                         s.allIn -> "Tease $who for going all in."
-                        s.betThisRound > 0 -> "Tease $who about that bet."
+                        voluntaryBet -> "Tease $who about that bet."
                         else -> listOf("Tease $who.", "Tease $who about their chip stack.", "Ask $who a cheeky question.").random(random)
                     }
                 }
             }
             if (context.pot >= context.bigBlind * 10) options += Triple("pot", 2.0) { "The pot is big (${context.pot} chips): say how that feels." }
             if (context.board.isNotEmpty()) options += Triple("board", 1.0) { "Say something about the board (${context.board.joinToString(" ")})." }
-            for (line in inCharacter) options += Triple(line, 2.0 / inCharacter.size) { line }
-            val catchphraseFree = persona.catchphrase.isNotBlank() && !talk.saidRecently(persona.catchphrase)
+            // Don't complain about "your luck tonight" on the very first hand before a hand has finished.
+            val characterLines = if (context.handNumber > 1) inCharacter + LUCK_COMPLAINT else inCharacter
+            for (line in characterLines) options += Triple(line, 2.0 / characterLines.size) { line }
+            // Action-flavored catchphrases ("What a play!", "Case closed.") wait until someone has made a play.
+            val catchphraseFree = persona.catchphrase.isNotBlank() && !talk.saidRecently(persona.catchphrase) && (anyAction || context.handNumber > 1)
             var catchphraseOk = false
             if (catchphraseFree) {
                 options += Triple("catchphrase", CATCHPHRASE_WEIGHT) {
@@ -137,6 +144,18 @@ data class TalkPlan(
                 names.any { name -> line.startsWith("$name ") && actionVerbs.any { line.startsWith("$name $it") } }
             }
         }
+
+        /** Whether any seat has made a voluntary play (not just posting blinds/antes) in this hand. */
+        internal fun hasAnyAction(context: DecisionContext): Boolean {
+            val names = context.seats.map { it.name }
+            return context.history.any { line ->
+                names.any { name -> line.startsWith("$name ") && actionVerbs.any { line.startsWith("$name $it") } }
+            }
+        }
+
+        /** True at the very opening of a new table: hand #1 before anyone has acted. */
+        internal fun isTableOpening(context: DecisionContext): Boolean =
+            context.handNumber <= 1 && !hasAnyAction(context)
 
         /** The human seat is called "You", which reads badly in an instruction. */
         private fun display(name: String): String = if (name == "You") "the human player" else name

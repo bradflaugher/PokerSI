@@ -50,6 +50,13 @@ class Settings(private val prefs: SharedPreferences) {
     private val _volume = MutableStateFlow(
         prefs.getString(KEY_VOLUME, null)?.let { s -> SoundVolume.entries.firstOrNull { it.name == s } } ?: SoundVolume.HIGH,
     )
+    private val _musicVolume = MutableStateFlow(
+        if (prefs.contains(KEY_MUSIC_VOLUME)) {
+            prefs.getString(KEY_MUSIC_VOLUME, null)?.let { s -> SoundVolume.entries.firstOrNull { it.name == s } } ?: SoundVolume.HIGH
+        } else {
+            _volume.value
+        },
+    )
     private val _tableFelt = MutableStateFlow(
         prefs.getString(KEY_TABLE_FELT, null)?.let { s -> TableFelt.entries.firstOrNull { it.name == s } } ?: TableFelt.GREEN,
     )
@@ -81,8 +88,11 @@ class Settings(private val prefs: SharedPreferences) {
      */
     val handBlur: StateFlow<Boolean> = _handBlur.asStateFlow()
 
-    /** SETTINGS > VOLUME: LOW, MED or HIGH (full, the default). SOUND switches it all off. */
+    /** SETTINGS > SOUND VOLUME: LOW, MED or HIGH (full, the default) for chiptune bleeps. SOUND switches them off. */
     val volume: StateFlow<SoundVolume> = _volume.asStateFlow()
+
+    /** SETTINGS > MUSIC VOLUME: LOW, MED or HIGH (full, the default) for background music. MUSIC switches it off. */
+    val musicVolume: StateFlow<SoundVolume> = _musicVolume.asStateFlow()
 
     /** SETTINGS > TABLE FELT: GREEN (default), CRIMSON, ROYAL or VELVET. */
     val tableFelt: StateFlow<TableFelt> = _tableFelt.asStateFlow()
@@ -117,6 +127,11 @@ class Settings(private val prefs: SharedPreferences) {
         prefs.edit { putString(KEY_VOLUME, volume.name) }
     }
 
+    fun setMusicVolume(volume: SoundVolume) {
+        _musicVolume.value = volume
+        prefs.edit { putString(KEY_MUSIC_VOLUME, volume.name) }
+    }
+
     fun setTableFelt(felt: TableFelt) {
         _tableFelt.value = felt
         prefs.edit { putString(KEY_TABLE_FELT, felt.name) }
@@ -149,6 +164,7 @@ class Settings(private val prefs: SharedPreferences) {
         const val KEY_TABLE_TALK = "table_talk"
         const val KEY_HAND_BLUR = "hand_blur"
         const val KEY_VOLUME = "volume"
+        const val KEY_MUSIC_VOLUME = "music_volume"
         const val KEY_TABLE_FELT = "table_felt"
         const val KEY_MUSIC_TRACK = "music_track"
         const val KEY_CONFIRM_EXIT = "confirm_exit"

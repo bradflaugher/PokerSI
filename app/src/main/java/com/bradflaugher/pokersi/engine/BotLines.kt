@@ -3,7 +3,7 @@ package com.bradflaugher.pokersi.engine
 import kotlin.random.Random
 
 /** What a bot just did, for picking a line of table talk. */
-enum class TalkMoment { FOLD, CHECK, CALL, BET, RAISE, ALL_IN, BLUFF, MONSTER, DRAW, STAND_PAT, DISCARD }
+enum class TalkMoment { FOLD, CHECK, CALL, BET, RAISE, ALL_IN, BLUFF, MONSTER, DRAW, STAND_PAT, DISCARD, GREETING }
 
 /** Short, silly, family-friendly table talk for [HouseBot]. */
 object BotLines {
@@ -19,6 +19,16 @@ object BotLines {
         TalkMoment.DRAW to listOf("Gimme new ones.", "Shuffle up my luck.", "Fresh cards, please."),
         TalkMoment.STAND_PAT to listOf("I'm good.", "Pat. Happy as a clam.", "Wouldn't change a thing."),
         TalkMoment.DISCARD to listOf("Bye-bye, little card.", "You're fired.", "Off the island."),
+        TalkMoment.GREETING to listOf(
+            "Pull up a chair! Let's deal.",
+            "Fresh deck, fresh table. Ready?",
+            "Good luck! You're gonna need it.",
+            "Welcome to the table! Let's play.",
+            "Shuffle up and deal!",
+            "New game, new luck. Let's go!",
+            "Hope you brought your poker face.",
+            "Nice to see you! Let's deal 'em.",
+        ),
     )
 
     fun pick(moment: TalkMoment, random: Random): String = lines.getValue(moment).random(random)

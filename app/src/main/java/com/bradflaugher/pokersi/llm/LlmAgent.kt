@@ -8,6 +8,7 @@ import com.bradflaugher.pokersi.engine.Decision
 import com.bradflaugher.pokersi.engine.DecisionContext
 import com.bradflaugher.pokersi.engine.PlayerAgent
 import com.bradflaugher.pokersi.engine.TableTalk
+import com.bradflaugher.pokersi.engine.TalkMoment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import java.util.Locale
@@ -185,6 +186,14 @@ class LlmAgent(
             return fresh(rawSay, freshPending.decision, freshPending.context, freshPending.avoid)?.also(onChatter)
         }
         if (context == null) return null
+        // Before anyone has made a play on Hand #1, use an in-character canned greeting
+        // instead of asking a small model to improvise poker banter (which can hallucinate
+        // mid-hand or post-hand reactions like "What a play!" or "That was a bad hand").
+        if (TalkPlan.isTableOpening(context)) {
+            val intro = persona.greeting.takeIf { it.isNotBlank() && !talk.isRepeat(it, who) }
+                ?: BotLines.pickFresh(TalkMoment.GREETING, random, talk)
+            return intro?.also(onChatter)
+        }
         val plan = TalkPlan.make(context, persona, talk, random, lastHintKind, alwaysSpeak = true)
         lastHintKind = plan.kind
         val avoid = if (plan.catchphraseOk || persona.catchphrase.isBlank()) emptyList() else listOf(persona.catchphrase)

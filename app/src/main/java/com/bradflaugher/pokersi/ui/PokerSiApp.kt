@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -31,22 +34,30 @@ import com.bradflaugher.pokersi.game.GameController
 import com.bradflaugher.pokersi.game.TitleFacts
 import androidx.compose.runtime.remember
 import com.bradflaugher.pokersi.game.GameSpeed
+import com.bradflaugher.pokersi.game.MusicTrack
 import com.bradflaugher.pokersi.game.PauseReason
 import com.bradflaugher.pokersi.game.RunScreen
 import com.bradflaugher.pokersi.game.RunUiState
+import com.bradflaugher.pokersi.game.Settings
+import com.bradflaugher.pokersi.game.SoundVolume
+import com.bradflaugher.pokersi.game.TableFelt
+import com.bradflaugher.pokersi.ui.pixel.LocalSoundPlayer
 import com.bradflaugher.pokersi.ui.pixel.PixelButton
 import com.bradflaugher.pokersi.ui.pixel.PixelButtonVariant
 import com.bradflaugher.pokersi.ui.pixel.PixelPanel
 import com.bradflaugher.pokersi.ui.pixel.PixelPalette
+import com.bradflaugher.pokersi.ui.pixel.PixelSpacing
 import com.bradflaugher.pokersi.ui.pixel.LARGER_TEXT_SCALE
 import com.bradflaugher.pokersi.ui.pixel.Mood
 import com.bradflaugher.pokersi.ui.pixel.formatChips
 import com.bradflaugher.pokersi.ui.pixel.PixelTheme
 import com.bradflaugher.pokersi.ui.pixel.PixelType
+import com.bradflaugher.pokersi.ui.pixel.Sfx
 import com.bradflaugher.pokersi.ui.pixel.rememberChiptuneSound
 import com.bradflaugher.pokersi.ui.pixel.rememberLoungeMusic
 import com.bradflaugher.pokersi.ui.screens.BodyText
 import com.bradflaugher.pokersi.ui.screens.ChoiceRow
+import com.bradflaugher.pokersi.ui.screens.ChoiceSetting
 import com.bradflaugher.pokersi.ui.screens.ChooseTableScreen
 import com.bradflaugher.pokersi.ui.screens.ConfirmDialog
 import com.bradflaugher.pokersi.ui.screens.DebugConsole
@@ -69,6 +80,7 @@ import com.bradflaugher.pokersi.ui.screens.TableScreen
 import com.bradflaugher.pokersi.ui.screens.TitleCallbacks
 import com.bradflaugher.pokersi.ui.screens.TitleScreen
 import com.bradflaugher.pokersi.ui.screens.StatsScreen
+import com.bradflaugher.pokersi.ui.screens.ToggleRow
 import com.bradflaugher.pokersi.ui.screens.TourOverlay
 import com.bradflaugher.pokersi.ui.screens.modalBehind
 import com.bradflaugher.pokersi.ui.screens.onAnyTouch
@@ -96,6 +108,7 @@ fun PokerSiApp(vm: PokerViewModel) {
     val music by s.music.collectAsStateWithLifecycle()
     val musicTrack by s.musicTrack.collectAsStateWithLifecycle()
     val volume by s.volume.collectAsStateWithLifecycle()
+    val musicVolume by s.musicVolume.collectAsStateWithLifecycle()
     val tableFelt by s.tableFelt.collectAsStateWithLifecycle()
     val largerText by s.largerText.collectAsStateWithLifecycle()
     val highContrast by s.highContrast.collectAsStateWithLifecycle()
@@ -106,7 +119,7 @@ fun PokerSiApp(vm: PokerViewModel) {
     val console by vm.console.collectAsStateWithLifecycle()
     val player = rememberChiptuneSound(sound, volume.gain)
     var inForeground by remember { mutableStateOf(true) }
-    rememberLoungeMusic(music, volume.gain, playing = inForeground, track = musicTrack)
+    rememberLoungeMusic(music, musicVolume.gain, playing = inForeground, track = musicTrack)
     val haptic = LocalHapticFeedback.current
     // Bots (and their model) don't play on while nobody is looking, and music pauses too.
     LifecycleStartEffect(vm.controller) {
@@ -273,6 +286,7 @@ private fun SettingsRoute(vm: PokerViewModel) {
         tableTalk = s.tableTalk.collectAsStateWithLifecycle().value,
         handBlur = s.handBlur.collectAsStateWithLifecycle().value,
         volume = s.volume.collectAsStateWithLifecycle().value,
+        musicVolume = s.musicVolume.collectAsStateWithLifecycle().value,
         tableFelt = s.tableFelt.collectAsStateWithLifecycle().value,
         confirmExit = s.confirmExit.collectAsStateWithLifecycle().value,
         largerText = s.largerText.collectAsStateWithLifecycle().value,
@@ -296,6 +310,7 @@ private fun SettingsRoute(vm: PokerViewModel) {
             onTableTalk = s::setTableTalk,
             onHandBlur = s::setHandBlur,
             onVolume = s::setVolume,
+            onMusicVolume = s::setMusicVolume,
             onTableFelt = s::setTableFelt,
             onConfirmExit = s::setConfirmExit,
             onLargerText = s::setLargerText,
@@ -356,7 +371,6 @@ private fun RunRoute(vm: PokerViewModel) {
 private fun TableRoute(vm: PokerViewModel, run: RunUiState?) {
     val c: GameController = vm.controller
     val table by c.table.collectAsStateWithLifecycle()
-    val speed by vm.settings.speed.collectAsStateWithLifecycle()
     var menu by rememberSaveable { mutableStateOf(false) }
     var quitting by rememberSaveable { mutableStateOf(false) }
     var raising by remember { mutableStateOf(false) }
@@ -398,8 +412,7 @@ private fun TableRoute(vm: PokerViewModel, run: RunUiState?) {
         val losesChips = run == null && table.phase != TablePhase.Busted && table.phase != TablePhase.TableWon
         if (menu && !quitting) {
             TableMenu(
-                speed = speed,
-                onSpeed = vm.settings::setSpeed,
+                settings = vm.settings,
                 onResume = { menu = false },
                 onQuit = { if (losesChips) quitting = true else { menu = false; vm.toTitle() } },
                 inRun = run != null,
@@ -420,12 +433,58 @@ private fun TableRoute(vm: PokerViewModel, run: RunUiState?) {
 }
 
 @Composable
-private fun TableMenu(speed: GameSpeed, onSpeed: (GameSpeed) -> Unit, onResume: () -> Unit, onQuit: () -> Unit, inRun: Boolean) {
+internal fun TableMenu(settings: Settings, onResume: () -> Unit, onQuit: () -> Unit, inRun: Boolean) {
+    val speed by settings.speed.collectAsStateWithLifecycle()
+    val sound by settings.sound.collectAsStateWithLifecycle()
+    val volume by settings.volume.collectAsStateWithLifecycle()
+    val music by settings.music.collectAsStateWithLifecycle()
+    val musicTrack by settings.musicTrack.collectAsStateWithLifecycle()
+    val musicVolume by settings.musicVolume.collectAsStateWithLifecycle()
+    val tableFelt by settings.tableFelt.collectAsStateWithLifecycle()
+    val tableTalk by settings.tableTalk.collectAsStateWithLifecycle()
+    val fastFold by settings.fastFold.collectAsStateWithLifecycle()
+
+    // Preview the new bleep volume immediately with a chip click (same as SettingsScreen).
+    val player = LocalSoundPlayer.current
+    var heardVolume by remember { mutableStateOf(volume) }
+    LaunchedEffect(volume) {
+        if (volume != heardVolume) player.play(Sfx.Chip)
+        heardVolume = volume
+    }
+
     Box(Modifier.fillMaxSize().background(Color(0xB0000000)), contentAlignment = Alignment.Center) {
-        PixelPanel(Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(20.dp), title = "PAUSED", paddingUnits = 3) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                BodyText("Game speed")
-                ChoiceRow(GameSpeed.entries, speed, { it.label }, onSpeed)
+        PixelPanel(Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(20.dp), title = "PAUSED", paddingUnits = 2) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ChoiceSetting("GAME SPEED", "How fast the table moves") {
+                        ChoiceRow(GameSpeed.entries, speed, { it.label }, settings::setSpeed)
+                    }
+                    ToggleRow("SOUND", "Chiptune bleeps", sound, settings::setSound)
+                    ChoiceSetting("SOUND VOLUME", if (sound) "How loud the bleeps are" else "Switch SOUND on to choose") {
+                        ChoiceRow(SoundVolume.entries, volume, { it.label }, settings::setVolume, enabled = sound, sound = null)
+                    }
+                    ToggleRow("MUSIC", "Background music", music, settings::setMusic)
+                    if (music) {
+                        ChoiceSetting("MUSIC STYLE", "Casino lounge jazz or upbeat AI techno") {
+                            ChoiceRow(MusicTrack.entries, musicTrack, { it.label }, settings::setMusicTrack)
+                        }
+                    }
+                    ChoiceSetting("MUSIC VOLUME", if (music) "How loud the background music is" else "Switch MUSIC on to choose") {
+                        ChoiceRow(SoundVolume.entries, musicVolume, { it.label }, settings::setMusicVolume, enabled = music, sound = null)
+                    }
+                    ChoiceSetting("TABLE FELT", "Pick the cloth behind the table") {
+                        Column(verticalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
+                            TableFelt.entries.chunked(2).forEach { row ->
+                                ChoiceRow(row, tableFelt, { it.label }, settings::setTableFelt)
+                            }
+                        }
+                    }
+                    ToggleRow("TABLE TALK", "Opponents chat in speech bubbles", tableTalk, settings::setTableTalk)
+                    ToggleRow("FAST FOLD", "Once you fold, the rest of the hand plays out at once", fastFold, settings::setFastFold)
+                }
                 PixelButton("RESUME", onResume, Modifier.fillMaxWidth(), variant = PixelButtonVariant.Call)
                 PixelButton("QUIT TO MENU", onQuit, Modifier.fillMaxWidth(), variant = PixelButtonVariant.Deal, textStyle = PixelType.Small)
                 BodyText(if (inRun) "Your tour is saved. Quitting mid-hand folds the hand." else "Your chips at this table are lost.", small = true)

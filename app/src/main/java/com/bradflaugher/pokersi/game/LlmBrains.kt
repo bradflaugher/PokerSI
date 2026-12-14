@@ -60,4 +60,5 @@ fun OpponentProfile.toPersona(): Persona = Persona(
     aggression = style.aggression.toFloat(),
     bluffiness = (style.bluffing / 0.35).coerceIn(0.0, 1.0).toFloat(),
     seed = avatarSeed,
+    greeting = greeting,
 )

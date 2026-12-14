@@ -3,6 +3,7 @@ package com.bradflaugher.pokersi.game
 import com.bradflaugher.pokersi.engine.AgentReply
 import com.bradflaugher.pokersi.engine.BlindLevel
 import com.bradflaugher.pokersi.engine.BlindSchedule
+import com.bradflaugher.pokersi.engine.BotLines
 import com.bradflaugher.pokersi.engine.BotStyle
 import com.bradflaugher.pokersi.engine.Card
 import com.bradflaugher.pokersi.engine.Decision
@@ -14,6 +15,7 @@ import com.bradflaugher.pokersi.engine.HouseBot
 import com.bradflaugher.pokersi.engine.Match
 import com.bradflaugher.pokersi.engine.PlayerAgent
 import com.bradflaugher.pokersi.engine.TableTalk
+import com.bradflaugher.pokersi.engine.TalkMoment
 import com.bradflaugher.pokersi.debug.AiLog
 import com.bradflaugher.pokersi.debug.AiLogKind
 import com.bradflaugher.pokersi.engine.isDraw
@@ -246,6 +248,8 @@ class GameController(
     private var talkId = 0
     /** True once any opponent has spoken during the current hand. */
     private var handHadTalk = false
+    /** True after a sit-down greeting on this hand until a player acts, so we don't stack extra greetings at table start. */
+    private var openingGreeted = false
     /** Until this monotonic timestamp (ms), skip background idle talk so a warm phone can cool down. */
     private var talkCooldownUntilMs = 0L
     /** Number of [Hand.history] lines already mirrored to [AiLog] for the current hand. */
@@ -690,6 +694,7 @@ class GameController(
         cancelIdleTalk()
         pendingBotTalk = null
         handHadTalk = false
+        openingGreeted = false
         hand = h
         clearChatter()
         streamingSeat = null
@@ -701,11 +706,14 @@ class GameController(
         phase = TablePhase.Playing
         // One newcomer says hello (preferring someone not immediately first to act,
         // so the greeting isn't erased mid-typewriter before the player can read it).
+        // Uses an in-character sit-down greeting (never an action catchphrase like "What a play!").
         var greeting: String? = null
         if (tableTalk.value && arrivals.isNotEmpty()) {
             val candidates = arrivals.sorted().mapNotNull { seat ->
                 val p = profiles.getOrNull(seat) ?: return@mapNotNull null
-                val phrase = p.catchphrase.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val phrase = p.greeting.takeIf { it.isNotBlank() }
+                    ?: BotLines.pickFresh(TalkMoment.GREETING, Random(p.avatarSeed xor h.handNumber.toLong()), talk)
+                    ?: return@mapNotNull null
                 Triple(seat, p.name, phrase)
             }
             val greeter = candidates.firstOrNull { it.first != h.toAct } ?: candidates.firstOrNull()
@@ -714,6 +722,8 @@ class GameController(
                 setChatter(seat, phrase)
                 talk.record(name, phrase)
                 greeting = phrase
+                handHadTalk = true
+                openingGreeted = true
             }
         }
         AiLog.add(AiLogKind.TABLE, TABLE, { "hand ${h.handNumber}: ${h.variant.displayName}, blinds ${h.stakes.smallBlind}/${h.stakes.bigBlind}" })
@@ -790,6 +800,7 @@ class GameController(
         if (early != null) {
             preActionNote = null
             AiLog.add(AiLogKind.TABLE, TABLE, { "advance action: $picked -> $early" })
+            openingGreeted = false
             h.apply(0, early)
             humanActs++
             selected = emptySet()
@@ -814,6 +825,7 @@ class GameController(
         val decision = deferred.await()
         cancelIdleTalk()
         humanTurn = null
+        openingGreeted = false
         h.apply(0, decision)
         humanActs++
         selected = emptySet()
@@ -834,6 +846,7 @@ class GameController(
     private suspend fun botAct(h: Hand, seat: Int) {
         cancelIdleTalk()
         pendingBotTalk = null
+        openingGreeted = false
         awaitUnpaused()
         if (outOfIt(h)) {
             thinkingSeat = null
@@ -908,6 +921,9 @@ class GameController(
         }
         val pending = pendingBotTalk?.takeIf { it.hand === currentHand }
         pendingBotTalk = null
+        // One opponent already greeted at the start of this hand and nobody has acted yet:
+        // don't pile on extra table talk before the first play.
+        if (pending == null && openingGreeted) return
         val first = pending ?: pickIdleSpeaker(currentHand, excludeSeat = null) ?: return
         cancelIdleTalk()
         val id = ++talkId

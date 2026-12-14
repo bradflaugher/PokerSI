@@ -127,7 +127,7 @@ download a model.
   announces each action at the table. SETTINGS > ACCESSIBILITY has LARGER
   TEXT (on top of the phone's own font size) and HIGH CONTRAST (brighter
   secondary text, darker felt, lighter scanlines); SOUND & FEEL has a
-  VOLUME. Text meets WCAG AA contrast (a unit test checks the palette),
+  SOUND VOLUME and MUSIC VOLUME. Text meets WCAG AA contrast (a unit test checks the palette),
   every button is at least 48dp, and FOLD sits apart from CALL and RAISE.
 - **Debug console.** For the curious: turn on SETTINGS > DEBUG CONSOLE and
   a "~" at the table (and in MODELS, or a keyboard's backtick) drops down a

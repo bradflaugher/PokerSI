@@ -522,4 +522,58 @@ class TableTalkPromptTest {
         assertEquals(Decision.RaiseTo(context.legal.minRaiseTo!!), reply.decision)
         assertEquals(null, reply.say)
     }
+
+    @Test
+    fun tableOpeningUsesCannedGreetingInsteadOfLlmBanter() = runBlocking {
+        val backend = ScriptedBackend("""{"say": "What a play!"}""")
+        val talk = TableTalk()
+        val greeter = cowboy.copy(greeting = "Howdy, partner! Pull up a saddle.")
+        val opening = context.copy(
+            handNumber = 1,
+            street = "Pre-flop",
+            board = emptyList(),
+            history = listOf("Hand #1: Texas Hold'em", "You posts the small blind 5", "Calamity Kate posts the big blind 10"),
+        )
+        val agent = LlmAgent(backend, greeter, houseBot, talk)
+        val bubble = mutableListOf<String>()
+        val first = agent.talk(opening) { bubble += it }
+        assertEquals("Howdy, partner! Pull up a saddle.", first)
+        assertEquals(listOf("Howdy, partner! Pull up a saddle."), bubble)
+        assertEquals("did not invoke LLM before anyone acted on Hand #1", 0, backend.prompts.size)
+
+        // If the persona's greeting was already said, fall back to a fresh canned table greeting.
+        talk.record(greeter.name, first!!)
+        val second = agent.talk(opening)
+        assertTrue("picked a fresh canned greeting: $second", second in BotLines.lines.getValue(com.bradflaugher.pokersi.engine.TalkMoment.GREETING))
+        assertEquals(0, backend.prompts.size)
+    }
+
+    @Test
+    fun openingHandHintsAvoidBlindsAsBetsLuckComplaintsAndCatchphrases() {
+        val opening = context.copy(
+            handNumber = 1,
+            street = "Pre-flop",
+            board = emptyList(),
+            bigBlind = 10,
+            seats = context.seats.map {
+                when (it.seat) {
+                    0 -> it.copy(betThisRound = 5, folded = false, allIn = false)
+                    1 -> it.copy(betThisRound = 10, folded = false, allIn = false)
+                    else -> it.copy(betThisRound = 0, folded = false, allIn = false)
+                }
+            },
+            history = listOf("Hand #1: Texas Hold'em", "You posts the small blind 5", "Dusty Boots posts the big blind 10"),
+        )
+        val talk = TableTalk()
+        val random = Random(9)
+        var last: String? = null
+        val plans = (1..200).map { TalkPlan.make(opening, cowboy, talk, random, last, alwaysSpeak = true).also { p -> last = p.kind } }
+        assertTrue("blinds are not voluntary bets", plans.none { it.hint.contains("about that bet") })
+        assertTrue("no complaining about luck on Hand #1", plans.none { it.hint.contains("luck tonight") })
+        assertTrue("no action catchphrase before anyone acts on Hand #1", plans.none { it.catchphraseOk })
+        // Standalone prompt on a quiet new hand (e.g. Hand #2 before action) tells the model nobody acted yet.
+        val hand2Opening = opening.copy(handNumber = 2)
+        val prompt = PokerPrompt.standaloneTalk(hand2Opening, cowboy, plans.first())[1].content
+        assertTrue("tells model no one acted yet", prompt.contains("No one has acted yet this hand."))
+    }
 }

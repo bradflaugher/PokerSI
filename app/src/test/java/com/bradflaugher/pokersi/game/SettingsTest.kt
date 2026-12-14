@@ -30,6 +30,7 @@ class SettingsTest {
         assertTrue("sound on", s.sound.value)
         assertTrue("music on", s.music.value)
         assertEquals("full volume, as before there was a choice", SoundVolume.HIGH, s.volume.value)
+        assertEquals("music volume matches default", SoundVolume.HIGH, s.musicVolume.value)
         assertEquals("classic green felt by default", TableFelt.GREEN, s.tableFelt.value)
         assertEquals("lounge music by default", MusicTrack.LOUNGE, s.musicTrack.value)
         assertTrue("exit asks first", s.confirmExit.value)
@@ -47,6 +48,7 @@ class SettingsTest {
         Settings(prefs).apply {
             setMusic(false)
             setVolume(SoundVolume.LOW)
+            setMusicVolume(SoundVolume.MED)
             setTableFelt(TableFelt.CRIMSON)
             setMusicTrack(MusicTrack.TECHNO)
             setConfirmExit(false)
@@ -56,6 +58,7 @@ class SettingsTest {
         val again = Settings(prefs)
         assertFalse(again.music.value)
         assertEquals(SoundVolume.LOW, again.volume.value)
+        assertEquals(SoundVolume.MED, again.musicVolume.value)
         assertEquals(TableFelt.CRIMSON, again.tableFelt.value)
         assertEquals(MusicTrack.TECHNO, again.musicTrack.value)
         assertFalse(again.confirmExit.value)
@@ -76,6 +79,24 @@ class SettingsTest {
     fun anUnknownVolumeFallsBackToHigh() {
         prefs.edit().putString("volume", "ELEVEN").commit()
         assertEquals(SoundVolume.HIGH, Settings(prefs).volume.value)
+    }
+
+    @Test
+    fun musicVolumeMigratesFromVolumeAndStaysIndependent() {
+        // An existing user who only had the old shared volume keeps that level for music too.
+        prefs.edit().putString("volume", "LOW").commit()
+        val migrated = Settings(prefs)
+        assertEquals(SoundVolume.LOW, migrated.volume.value)
+        assertEquals(SoundVolume.LOW, migrated.musicVolume.value)
+
+        // Changing one does not affect the other.
+        migrated.setMusicVolume(SoundVolume.HIGH)
+        assertEquals(SoundVolume.LOW, migrated.volume.value)
+        assertEquals(SoundVolume.HIGH, migrated.musicVolume.value)
+
+        // Unknown music_volume falls back to HIGH.
+        prefs.edit().putString("music_volume", "ELEVEN").commit()
+        assertEquals(SoundVolume.HIGH, Settings(prefs).musicVolume.value)
     }
 
     @Test
