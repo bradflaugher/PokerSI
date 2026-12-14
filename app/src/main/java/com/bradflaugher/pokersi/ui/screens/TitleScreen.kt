@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -168,9 +169,11 @@ private fun AttractLine(lines: List<String>) {
     }
     val text = if (animated) activeText else messages.first()
     val shown = text.take(typed)
-    // Fixed two-line height so typing never shifts the menu buttons below; TalkBack reads the whole message.
+    // Stable two-line height scaled with font size (34dp at default scale, taller under Larger Text)
+    // so typing never shifts the menu buttons below or clips wrapped text.
+    val twoLines = with(LocalDensity.current) { maxOf(34.dp, (PixelType.Small.fontSize * 1.4f * 2f).toDp() + 6.dp) }
     Box(
-        Modifier.fillMaxWidth().height(34.dp).clearAndSetSemantics { contentDescription = text },
+        Modifier.fillMaxWidth().height(twoLines).clearAndSetSemantics { contentDescription = text },
         contentAlignment = Alignment.Center,
     ) {
         PixelText(

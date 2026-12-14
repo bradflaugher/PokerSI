@@ -117,6 +117,9 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
     private var activeGenId = 0L
     private var descriptor: ParcelFileDescriptor? = null
 
+    /** True once the native library check has run. Read/written on [dispatcher] only. */
+    private var initialized = false
+
     /** True once the native library is known to be loaded. Read on [dispatcher]. */
     private var available = false
 
@@ -134,12 +137,8 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
             val prevPriority = current.priority
             current.priority = Thread.MIN_PRIORITY + 1
             try {
-                available = LlamaNative.available
-                if (!available) {
-                    setState(EngineState.Unavailable)
-                    return@launch
-                }
-                LlamaNative.init(app.applicationInfo.nativeLibraryDir)
+                if (!ensureInitializedOnThread()) return@launch
+                if (handle != 0L) return@launch // An explicit load() already succeeded during the startup delay.
                 val crashed = prefs.getString(KEY_LOADING, null)
                 if (crashed != null) {
                     // The last load never finished: the process died in it (out of memory,
@@ -158,6 +157,19 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
         }
     }
 
+    /** Initializes native backends once on [dispatcher]; safe to call from both startup and explicit [load]. */
+    private fun ensureInitializedOnThread(): Boolean {
+        if (initialized) return available
+        initialized = true
+        available = LlamaNative.available
+        if (!available) {
+            setState(EngineState.Unavailable)
+            return false
+        }
+        LlamaNative.init(app.applicationInfo.nativeLibraryDir)
+        return true
+    }
+
     /**
      * Loads [model] (unloading any current one) and remembers it for the next
      * start. Returns false, with [state] set to [EngineState.Failed], when it
@@ -171,7 +183,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
 
     /** On [dispatcher] only. */
     private fun loadOnThread(model: LocalModel): Boolean {
-        if (!available) return false
+        if (!ensureInitializedOnThread()) return false
         val location = model.location ?: return false
         freeCurrent()
         setState(EngineState.Loading(model.id, model.name))
