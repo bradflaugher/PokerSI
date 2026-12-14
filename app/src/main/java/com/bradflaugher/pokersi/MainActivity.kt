@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.lifecycleScope
 import com.bradflaugher.pokersi.debug.AiLog
 import com.bradflaugher.pokersi.debug.StartupTrace
@@ -53,16 +54,30 @@ class MainActivity : ComponentActivity() {
             StartupTrace.mark("engine settled (${vm.brains.label.value})", SystemClock.uptimeMillis())
         }
         lifecycleScope.launch {
+            snapshotFlow { vm.backStack.last() }.collect { StartupTrace.mark("showing $it", SystemClock.uptimeMillis()) }
+        }
+        window.decorView.post { StartupTrace.mark("first frame laid out", SystemClock.uptimeMillis()) }
+        lifecycleScope.launch {
             vm.booted.first { it }
             StartupTrace.mark("boot screen lifted, menu live", SystemClock.uptimeMillis())
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        StartupTrace.mark(if (hasFocus) "window focused" else "window lost focus", SystemClock.uptimeMillis())
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        val action = ev.actionMasked
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
+        val what = when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> "down"
+            MotionEvent.ACTION_UP -> "up"
+            MotionEvent.ACTION_CANCEL -> "cancelled by the system"
+            else -> null
+        }
+        if (what != null) {
             val now = SystemClock.uptimeMillis()
-            StartupTrace.touch(action == MotionEvent.ACTION_DOWN, now - ev.eventTime, now)
+            StartupTrace.touch("$what at ${ev.x.toInt()},${ev.y.toInt()}", now - ev.eventTime, now)
         }
         return super.dispatchTouchEvent(ev)
     }
