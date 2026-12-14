@@ -48,12 +48,15 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Brief retro-arcade cabinet boot screen shown once on cold launch while the
  * title art and background engine warm up, then fades smoothly into the
  * ready-to-tap title screen. Skipped in static renders and when `SKIP_TIPS`
- * is set; capped at [MAX_BOOT_MS] so a large model never holds up the menu.
+ * is set.
  *
- * What is under it is live the moment it can be seen: the screen takes taps
- * only while [visible] (while it hides the menu), never during its fade-out,
- * and it does not call [onReady] until the UI thread is keeping up with
- * frames ([awaitSmoothFrames]), so it never lifts in the middle of a stall.
+ * What is under it is live the moment it can be seen. It stays up while
+ * [busy] (the engine is still starting: loading a model reads the whole file
+ * and slows every thread of the app, so a menu shown mid-load ignores taps),
+ * capped at [MAX_BOOT_MS] so a huge model never holds the menu up for long.
+ * It takes taps only while [visible] (while it hides the menu), never during
+ * its fade-out, and it does not call [onReady] until the UI thread is keeping
+ * up with frames ([awaitSmoothFrames]), so it never lifts mid-stall.
  */
 @Composable
 fun BootOverlay(
@@ -61,12 +64,13 @@ fun BootOverlay(
     brainLabel: String,
     onReady: () -> Unit,
     modifier: Modifier = Modifier,
+    busy: Boolean = false,
     minDisplayMs: Long = MIN_BOOT_MS,
     maxWaitMs: Long = MAX_BOOT_MS,
 ) {
     val palette = PixelTheme.palette
     val animated = PixelTheme.animated
-    val latestLabel by rememberUpdatedState(brainLabel)
+    val latestBusy by rememberUpdatedState(busy)
     val latestOnReady by rememberUpdatedState(onReady)
     val progress = remember { Animatable(0.12f) }
 
@@ -80,13 +84,13 @@ fun BootOverlay(
             progress.animateTo(0.88f, tween(durationMillis = minDisplayMs.toInt().coerceAtLeast(150), easing = LinearEasing))
         }
         val minHold = launch { delay(minDisplayMs) }
-        // Cap total warm-up wait (art rendering + optional model load) strictly at [maxWaitMs] from boot start.
+        // Cap the whole warm-up wait (art, engine start, model load) at [maxWaitMs] from boot start.
         withTimeoutOrNull(maxWaitMs.coerceAtLeast(minDisplayMs)) {
             withContext(Dispatchers.Default) {
                 CardFanArt.fan(TITLE_ROYAL_FLUSH, palette = palette)
             }
             minHold.join()
-            while (latestLabel.startsWith("LOADING", ignoreCase = true)) {
+            while (latestBusy) {
                 delay(40L)
             }
             awaitSmoothFrames()
@@ -167,5 +171,5 @@ private suspend fun awaitSmoothFrames(frames: Int = 3, lateMs: Long = 50L) {
 
 private val TITLE_ROYAL_FLUSH: List<Card> by lazy { Card.parseList("Ts Js Qs Ks As") }
 internal const val MIN_BOOT_MS = 550L
-internal const val MAX_BOOT_MS = 1_500L
+internal const val MAX_BOOT_MS = 10_000L
 private const val FADE_OUT_MS = 220

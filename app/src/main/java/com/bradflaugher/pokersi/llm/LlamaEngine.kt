@@ -91,6 +91,16 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
     private val _state = MutableStateFlow<EngineState>(EngineState.NoModel)
     val state: StateFlow<EngineState> = _state.asStateFlow()
 
+    private val _starting = MutableStateFlow(true)
+
+    /**
+     * True from process start until the engine has settled: the native libraries are
+     * loaded and the model remembered from last time is loaded (or failed, or there is
+     * none). Loading maps and reads the whole model file, which slows every thread of
+     * the app, the UI thread included, so the boot screen stays up for it.
+     */
+    val starting: StateFlow<Boolean> = _starting.asStateFlow()
+
     /** Sets [state] and notes the change in the debug console. */
     private fun setState(next: EngineState) {
         _state.value = next
@@ -129,11 +139,9 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
 
     init {
         scope.launch(dispatcher) {
-            // Start native init and remembered-model loading immediately behind the boot screen,
-            // at background priority so UI animations stay smooth, then restore normal priority.
-            val current = Thread.currentThread()
-            val prevPriority = current.priority
-            current.priority = Thread.MIN_PRIORITY + 1
+            // Native init and the remembered model load start at once, behind the boot screen,
+            // which waits for [starting] to clear. Full priority: nothing is on screen to
+            // keep smooth yet, and the sooner this is over the sooner the menu shows.
             try {
                 if (!ensureInitializedOnThread()) return@launch
                 if (handle != 0L) return@launch // An explicit load() already succeeded.
@@ -150,7 +158,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
                 val remembered = rememberedModel() ?: return@launch
                 if (!loadOnThread(remembered)) forget()
             } finally {
-                current.priority = prevPriority
+                _starting.value = false
             }
         }
     }

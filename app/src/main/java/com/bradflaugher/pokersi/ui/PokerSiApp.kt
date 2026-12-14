@@ -148,6 +148,7 @@ fun PokerSiApp(vm: PokerViewModel) {
                 val touring by vm.guide.tour.collectAsStateWithLifecycle()
                 val booted by vm.booted.collectAsStateWithLifecycle()
                 val bootLabel by vm.brains.label.collectAsStateWithLifecycle()
+                val starting by vm.brains.starting.collectAsStateWithLifecycle()
                 Box(Modifier.fillMaxSize().modalBehind(touring || !booted)) {
                 when (vm.backStack.last()) {
                     Screen.Title -> TitleRoute(vm)
@@ -169,7 +170,7 @@ fun PokerSiApp(vm: PokerViewModel) {
                 // On a cold start it is put together under the boot screen, so it is ready to
                 // tap the moment that lifts; until then it is out of reach (touch, Back, TalkBack).
                 if (touring) TourOverlay(onDismiss = { if (booted) vm.dismissTips() }, modifier = Modifier.modalBehind(!booted))
-                BootOverlay(visible = !booted, brainLabel = bootLabel, onReady = vm::finishBoot)
+                BootOverlay(visible = !booted, brainLabel = bootLabel, onReady = vm::finishBoot, busy = starting)
                 if (debug) {
                     val entries by AiLog.entries.collectAsStateWithLifecycle()
                     DebugConsole(entries, console, onClose = vm::closeConsole, onClear = AiLog::clear)

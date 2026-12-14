@@ -133,8 +133,9 @@ download a model.
   a "~" at the table (and in MODELS, or a keyboard's backtick) drops down a
   Quake-style terminal with every prompt sent to the model, its raw reply as
   it streams, timings and tokens per second, the decision before and after
-  it was made legal, every House Bot fallback and why, and model loads and
-  failures. Filter, clear, or copy it as plain text. Off by default, and it
+  it was made legal, every House Bot fallback and why, model loads and
+  failures, and what each cold start did (when the menu went live, any
+  stretch the screen stalled, how late the first touches arrived). Filter, clear, or copy it as plain text. Off by default, and it
   records nothing while off.
 - **No nagging.** Share, rate on Google Play, send feedback (a GitHub
   issue), the privacy policy and the source code are plain links under

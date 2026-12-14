@@ -24,8 +24,16 @@ interface OpponentBrains {
     /** Short status for the table header, e.g. "QWEN 3 1.7B" or "HOUSE BOT". */
     val label: StateFlow<String>
 
+    /**
+     * True while a cold start is still setting the opponents up (loading the native
+     * libraries and the model remembered from last time). The boot screen waits for it.
+     */
+    val starting: StateFlow<Boolean> get() = NOT_STARTING
+
     fun agentFor(seat: Int, opponent: OpponentProfile, fallback: PlayerAgent, talk: TableTalk, talks: () -> Boolean = { true }): PlayerAgent
 }
+
+private val NOT_STARTING: StateFlow<Boolean> = MutableStateFlow(false)
 
 /** Every seat is played by the built-in House Bot. */
 object HouseOnlyBrains : OpponentBrains {
