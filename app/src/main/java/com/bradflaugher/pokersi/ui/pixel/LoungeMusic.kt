@@ -72,11 +72,6 @@ class LoungeMusic(
         var audioTrack: AudioTrack? = null
         try {
             var currentTrack = track
-            if (!cache.containsKey(currentTrack)) {
-                // Brief grace period + low priority during one-time PCM synthesis so cold launch stays responsive.
-                Thread.sleep(STARTUP_SYNTH_DELAY_MS)
-                if (closed || !enabled || !playing) return
-            }
             var pcm = renderCached(currentTrack)
             if (pcm.isEmpty() || closed || !enabled || !playing) return
             val chunk = ShortArray(CHUNK)
@@ -159,7 +154,6 @@ class LoungeMusic(
     companion object {
         const val RATE = ChiptuneSound.RATE
         private const val CHUNK = 1024
-        private const val STARTUP_SYNTH_DELAY_MS = 250L
         // ~90 ms fade in/out at 22050 Hz.
         private const val FADE_STEP = 1f / (RATE * 0.09f)
     }
