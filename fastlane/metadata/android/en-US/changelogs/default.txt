@@ -1,1 +1,1 @@
-Better opening table talk: one opponent greets you in character when a game starts instead of reacting to plays that haven't happened yet. Sound and Music now have separate volume controls, and you can adjust volume, music, table felt, and speed right from the pause menu without leaving your game.
+Responsive pause menu: Sound and Music now use compact OFF / LOW / MED / HIGH controls, and landscape mode switches to a clean two-column layout with side-by-side Resume and Quit buttons so every setting fits without cramped scrolling.

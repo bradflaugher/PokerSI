@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -24,6 +25,7 @@ import com.bradflaugher.pokersi.ui.pixel.LARGER_TEXT_SCALE
 import com.bradflaugher.pokersi.ui.pixel.PixelTheme
 import com.bradflaugher.pokersi.ui.screenshot.registerComponentActivity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -33,7 +35,7 @@ import org.robolectric.annotation.GraphicsMode
 
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [36], qualifiers = "w320dp-h568dp-xhdpi")
+@Config(sdk = [36], qualifiers = "w800dp-h800dp-xhdpi")
 @OptIn(ExperimentalTestApi::class)
 class PauseMenuTest {
     @Before
@@ -49,7 +51,82 @@ class PauseMenuTest {
     }
 
     @Test
-    fun pauseMenuFitsSmallScreenAndUpdatesSettingsLive() = runComposeUiTest {
+    fun landscapePauseMenuFitsInTwoColumnsWithoutScrolling() = runComposeUiTest {
+        val settings = freshSettings()
+        var resumed = false
+        setContent {
+            PixelTheme {
+                Box(Modifier.size(800.dp, 390.dp)) {
+                    TableMenu(settings = settings, onResume = { resumed = true }, onQuit = {}, inRun = false)
+                }
+            }
+        }
+        // Every section and both buttons are visible inside the 390dp-tall landscape viewport with no scrolling.
+        for (label in listOf("SOUND", "MUSIC", "MUSIC STYLE", "GAME SPEED", "TABLE FELT", "RESUME", "QUIT TO MENU")) {
+            val bounds = onNodeWithText(label).assertIsDisplayed().getBoundsInRoot()
+            assertTrue("$label fits inside landscape height: $bounds", bounds.top >= 0.dp && bounds.bottom <= 390.dp)
+            assertTrue("$label fits inside landscape width: $bounds", bounds.left >= 0.dp && bounds.right <= 800.dp)
+        }
+        // RESUME and QUIT TO MENU sit side-by-side in landscape.
+        val resumeBounds = onNodeWithText("RESUME").getBoundsInRoot()
+        val quitBounds = onNodeWithText("QUIT TO MENU").getBoundsInRoot()
+        assertEquals("RESUME and QUIT TO MENU share one row in landscape", resumeBounds.top, quitBounds.top)
+        assertTrue("QUIT TO MENU is to the right of RESUME", quitBounds.left > resumeBounds.right)
+
+        // Two-column layout: GAME SPEED sits in the right column beside SOUND.
+        val soundBounds = onNodeWithText("SOUND").getBoundsInRoot()
+        val speedBounds = onNodeWithText("GAME SPEED").getBoundsInRoot()
+        assertTrue("GAME SPEED is in the right column: sound=$soundBounds speed=$speedBounds", speedBounds.left > soundBounds.right)
+
+        // Unified OFF / LOW / MED / HIGH controls mute and adjust sound & music independently.
+        onAllNodesWithText("OFF")[0].performClick()
+        assertFalse("sound muted", settings.sound.value)
+        assertTrue("music still on", settings.music.value)
+
+        onAllNodesWithText("LOW")[0].performClick()
+        assertTrue("sound re-enabled at LOW", settings.sound.value)
+        assertEquals(SoundVolume.LOW, settings.volume.value)
+        assertEquals(SoundVolume.HIGH, settings.musicVolume.value)
+
+        onAllNodesWithText("OFF")[1].performClick()
+        assertFalse("music muted", settings.music.value)
+        onNodeWithText("TECHNO").assertIsNotEnabled()
+
+        onAllNodesWithText("MED")[1].performClick()
+        assertTrue("music re-enabled at MED", settings.music.value)
+        assertEquals(SoundVolume.MED, settings.musicVolume.value)
+
+        onNodeWithText("TECHNO").performClick()
+        assertEquals(MusicTrack.TECHNO, settings.musicTrack.value)
+
+        onNodeWithText("FAST").performClick()
+        assertEquals(GameSpeed.FAST, settings.speed.value)
+
+        onNodeWithText("CRIMSON").performClick()
+        assertEquals(TableFelt.CRIMSON, settings.tableFelt.value)
+
+        onNodeWithText("RESUME").performClick()
+        assertTrue(resumed)
+    }
+
+    @Test
+    fun portraitPauseMenuFitsWithoutScrolling() = runComposeUiTest {
+        val settings = freshSettings()
+        setContent {
+            PixelTheme {
+                Box(Modifier.size(412.dp, 800.dp)) {
+                    TableMenu(settings = settings, onResume = {}, onQuit = {}, inRun = true)
+                }
+            }
+        }
+        for (label in listOf("GAME SPEED", "SOUND", "MUSIC", "MUSIC STYLE", "TABLE FELT", "RESUME", "QUIT TO MENU")) {
+            val bounds = onNodeWithText(label).assertIsDisplayed().getBoundsInRoot()
+            assertTrue("$label fits inside portrait viewport: $bounds", bounds.top >= 0.dp && bounds.bottom <= 800.dp)
+        }
+    }
+
+    @Test
+    fun smallPortraitWithLargerTextKeepsActionsPinnedAndControlsUsable() = runComposeUiTest {
         val settings = freshSettings()
         var resumed = false
         setContent {
@@ -59,31 +136,15 @@ class PauseMenuTest {
                 }
             }
         }
-        // RESUME and QUIT TO MENU stay pinned inside the small 320x568 viewport even with LARGER TEXT.
         val resumeBounds = onNodeWithText("RESUME").assertIsDisplayed().getBoundsInRoot()
         val quitBounds = onNodeWithText("QUIT TO MENU").assertIsDisplayed().getBoundsInRoot()
         assertTrue("RESUME fits inside small screen: $resumeBounds", resumeBounds.bottom <= 568.dp)
         assertTrue("QUIT TO MENU fits inside small screen: $quitBounds", quitBounds.bottom <= 568.dp)
 
-        // Speed, sound volume, music style, music volume, and felt all update live.
         onNodeWithText("FAST").performScrollTo().performClick()
         assertEquals(GameSpeed.FAST, settings.speed.value)
-
-        // First LOW is Sound Volume; second LOW is Music Volume.
-        onAllNodesWithText("LOW")[0].performScrollTo().performClick()
-        assertEquals(SoundVolume.LOW, settings.volume.value)
-        assertEquals(SoundVolume.HIGH, settings.musicVolume.value)
-
-        onNodeWithText("TECHNO").performScrollTo().performClick()
-        assertEquals(MusicTrack.TECHNO, settings.musicTrack.value)
-
-        onAllNodesWithText("MED")[1].performScrollTo().performClick()
-        assertEquals(SoundVolume.MED, settings.musicVolume.value)
-        assertEquals(SoundVolume.LOW, settings.volume.value)
-
-        onNodeWithText("CRIMSON").performScrollTo().performClick()
-        assertEquals(TableFelt.CRIMSON, settings.tableFelt.value)
-
+        onNodeWithText("ROYAL").performScrollTo().performClick()
+        assertEquals(TableFelt.ROYAL, settings.tableFelt.value)
         onNodeWithText("RESUME").performClick()
         assertTrue(resumed)
     }
