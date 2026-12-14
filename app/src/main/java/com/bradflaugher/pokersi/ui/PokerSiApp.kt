@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,9 +29,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -436,6 +434,8 @@ private fun TableRoute(vm: PokerViewModel, run: RunUiState?) {
     }
 }
 
+private val volumeChoices: List<SoundVolume?> = listOf(null) + SoundVolume.entries
+
 @Composable
 internal fun TableMenu(settings: Settings, onResume: () -> Unit, onQuit: () -> Unit, inRun: Boolean) {
     val speed by settings.speed.collectAsStateWithLifecycle()
@@ -448,70 +448,120 @@ internal fun TableMenu(settings: Settings, onResume: () -> Unit, onQuit: () -> U
 
     // Preview the new bleep volume immediately with a chip click (same as SettingsScreen).
     val player = LocalSoundPlayer.current
-    var heardVolume by remember { mutableStateOf(volume) }
-    LaunchedEffect(volume) {
-        if (volume != heardVolume) player.play(Sfx.Chip)
-        heardVolume = volume
+    var heardSound by remember { mutableStateOf(sound to volume) }
+    LaunchedEffect(sound, volume) {
+        if (sound && (sound to volume) != heardSound) player.play(Sfx.Chip)
+        heardSound = sound to volume
     }
 
-    Box(
+    val soundChoice: SoundVolume? = if (sound) volume else null
+    val musicChoice: SoundVolume? = if (music) musicVolume else null
+    val onSoundChoice: (SoundVolume?) -> Unit = { picked ->
+        if (picked == null) {
+            settings.setSound(false)
+        } else {
+            settings.setVolume(picked)
+            settings.setSound(true)
+        }
+    }
+    val onMusicChoice: (SoundVolume?) -> Unit = { picked ->
+        if (picked == null) {
+            settings.setMusic(false)
+        } else {
+            settings.setMusicVolume(picked)
+            settings.setMusic(true)
+        }
+    }
+    val note = if (inRun) "Your tour is saved. Quitting mid-hand folds the hand." else "Your chips at this table are lost."
+
+    BoxWithConstraints(
         Modifier.fillMaxSize().background(Color(0xB0000000)).safeDrawingPadding(),
         contentAlignment = Alignment.Center,
     ) {
-        PixelPanel(Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(16.dp), title = "PAUSED", paddingUnits = 2) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val wide = maxWidth > maxHeight && maxWidth >= 560.dp
+        val compact = wide && maxHeight < 440.dp
+        val gap = if (compact) 6.dp else 10.dp
+        PixelPanel(
+            Modifier
+                .widthIn(max = if (wide) 720.dp else 400.dp)
+                .fillMaxWidth()
+                .padding(horizontal = if (wide) 12.dp else 16.dp, vertical = if (compact) 6.dp else 12.dp),
+            title = "PAUSED",
+            paddingUnits = if (compact) 1 else 2,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                 Column(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(gap),
                 ) {
-                    PauseLabel("GAME SPEED")
-                    ChoiceRow(GameSpeed.entries, speed, { it.label }, settings::setSpeed)
-
-                    PauseToggle("SOUND", sound, settings::setSound)
-                    if (sound) {
-                        ChoiceRow(SoundVolume.entries, volume, { it.label }, settings::setVolume, sound = null)
-                    }
-
-                    PauseToggle("MUSIC", music, settings::setMusic)
-                    if (music) {
-                        ChoiceRow(MusicTrack.entries, musicTrack, { it.label }, settings::setMusicTrack)
-                        ChoiceRow(SoundVolume.entries, musicVolume, { it.label }, settings::setMusicVolume, sound = null)
-                    }
-
-                    PauseLabel("TABLE FELT")
-                    Column(verticalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
-                        TableFelt.entries.chunked(2).forEach { row ->
-                            ChoiceRow(row, tableFelt, { it.label }, settings::setTableFelt)
+                    if (wide) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gap)) {
+                                PauseSetting("SOUND", compact) {
+                                    ChoiceRow(volumeChoices, soundChoice, { it?.label ?: "OFF" }, onSoundChoice, sound = null)
+                                }
+                                PauseSetting("MUSIC", compact) {
+                                    ChoiceRow(volumeChoices, musicChoice, { it?.label ?: "OFF" }, onMusicChoice, sound = null)
+                                }
+                                PauseSetting("MUSIC STYLE", compact) {
+                                    ChoiceRow(MusicTrack.entries, musicTrack, { it.label }, settings::setMusicTrack, enabled = music)
+                                }
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gap)) {
+                                PauseSetting("GAME SPEED", compact) {
+                                    ChoiceRow(GameSpeed.entries, speed, { it.label }, settings::setSpeed)
+                                }
+                                PauseSetting("TABLE FELT", compact) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
+                                        TableFelt.entries.chunked(2).forEach { row ->
+                                            ChoiceRow(row, tableFelt, { it.label }, settings::setTableFelt)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        PauseSetting("GAME SPEED", compact = false) {
+                            ChoiceRow(GameSpeed.entries, speed, { it.label }, settings::setSpeed)
+                        }
+                        PauseSetting("SOUND", compact = false) {
+                            ChoiceRow(volumeChoices, soundChoice, { it?.label ?: "OFF" }, onSoundChoice, sound = null)
+                        }
+                        PauseSetting("MUSIC", compact = false) {
+                            ChoiceRow(volumeChoices, musicChoice, { it?.label ?: "OFF" }, onMusicChoice, sound = null)
+                        }
+                        PauseSetting("MUSIC STYLE", compact = false) {
+                            ChoiceRow(MusicTrack.entries, musicTrack, { it.label }, settings::setMusicTrack, enabled = music)
+                        }
+                        PauseSetting("TABLE FELT", compact = false) {
+                            Column(verticalArrangement = Arrangement.spacedBy(PixelSpacing.Tap)) {
+                                TableFelt.entries.chunked(2).forEach { row ->
+                                    ChoiceRow(row, tableFelt, { it.label }, settings::setTableFelt)
+                                }
+                            }
                         }
                     }
                 }
-                PixelButton("RESUME", onResume, Modifier.fillMaxWidth(), variant = PixelButtonVariant.Call)
-                PixelButton("QUIT TO MENU", onQuit, Modifier.fillMaxWidth(), variant = PixelButtonVariant.Deal, textStyle = PixelType.Small)
-                BodyText(if (inRun) "Your tour is saved. Quitting mid-hand folds the hand." else "Your chips at this table are lost.", small = true)
+                if (wide) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PixelButton("RESUME", onResume, Modifier.weight(1f), variant = PixelButtonVariant.Call)
+                        PixelButton("QUIT TO MENU", onQuit, Modifier.weight(1f), variant = PixelButtonVariant.Deal, textStyle = PixelType.Small)
+                    }
+                } else {
+                    PixelButton("RESUME", onResume, Modifier.fillMaxWidth(), variant = PixelButtonVariant.Call)
+                    PixelButton("QUIT TO MENU", onQuit, Modifier.fillMaxWidth(), variant = PixelButtonVariant.Deal, textStyle = PixelType.Small)
+                }
+                BodyText(note, small = true)
             }
         }
     }
 }
 
 @Composable
-private fun PauseLabel(title: String) {
-    PixelText(title, style = PixelType.Small, color = PixelTheme.palette.yellow)
-}
-
-@Composable
-private fun PauseToggle(title: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        PixelText(title, Modifier.weight(1f), style = PixelType.Small, color = PixelTheme.palette.yellow)
-        PixelButton(
-            if (on) "ON" else "OFF",
-            { onChange(!on) },
-            Modifier.semantics {
-                contentDescription = title.lowercase().replaceFirstChar(Char::uppercase)
-                stateDescription = if (on) "On" else "Off"
-            },
-            variant = if (on) PixelButtonVariant.Call else PixelButtonVariant.Gray,
-            textStyle = PixelType.Small,
-        )
+private fun PauseSetting(title: String, compact: Boolean, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp)) {
+        PixelText(title, style = PixelType.Small, color = PixelTheme.palette.yellow)
+        content()
     }
 }
 
