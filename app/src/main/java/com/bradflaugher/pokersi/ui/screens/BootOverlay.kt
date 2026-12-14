@@ -73,20 +73,17 @@ fun BootOverlay(
             progress.animateTo(0.88f, tween(durationMillis = minDisplayMs.toInt().coerceAtLeast(150), easing = LinearEasing))
         }
         val minHold = launch { delay(minDisplayMs) }
-        // Pre-render the title screen's royal flush fan off the main thread so it is cached before fade-out.
-        withContext(Dispatchers.Default) {
-            CardFanArt.fan(TITLE_ROYAL_FLUSH, palette = palette)
-        }
-        minHold.join()
-        // Give a fast model load a short extra window to finish, capped strictly at [maxWaitMs].
-        val extraBudget = (maxWaitMs - minDisplayMs).coerceAtLeast(0L)
-        if (extraBudget > 0L) {
-            withTimeoutOrNull(extraBudget) {
-                while (latestLabel.startsWith("LOADING", ignoreCase = true)) {
-                    delay(40L)
-                }
+        // Cap total warm-up wait (art rendering + optional model load) strictly at [maxWaitMs] from boot start.
+        withTimeoutOrNull(maxWaitMs.coerceAtLeast(minDisplayMs)) {
+            withContext(Dispatchers.Default) {
+                CardFanArt.fan(TITLE_ROYAL_FLUSH, palette = palette)
+            }
+            minHold.join()
+            while (latestLabel.startsWith("LOADING", ignoreCase = true)) {
+                delay(40L)
             }
         }
+        minHold.join()
         barJob.cancel()
         progress.snapTo(1f)
         latestOnReady()
