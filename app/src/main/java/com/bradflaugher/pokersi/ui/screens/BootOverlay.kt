@@ -21,8 +21,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -47,6 +49,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * title art and background engine warm up, then fades smoothly into the
  * ready-to-tap title screen. Skipped in static renders and when `SKIP_TIPS`
  * is set; capped at [MAX_BOOT_MS] so a large model never holds up the menu.
+ *
+ * What is under it is live the moment it can be seen: the screen takes taps
+ * only while [visible] (while it hides the menu), never during its fade-out,
+ * and it does not call [onReady] until the UI thread is keeping up with
+ * frames ([awaitSmoothFrames]), so it never lifts in the middle of a stall.
  */
 @Composable
 fun BootOverlay(
@@ -82,6 +89,7 @@ fun BootOverlay(
             while (latestLabel.startsWith("LOADING", ignoreCase = true)) {
                 delay(40L)
             }
+            awaitSmoothFrames()
         }
         minHold.join()
         barJob.cancel()
@@ -101,14 +109,17 @@ fun BootOverlay(
         exit = fadeOut(tween(FADE_OUT_MS)),
         modifier = modifier,
     ) {
-        CrtOverlay(
+        // Taps are consumed while booting, so no stray touch lands on the menu it hides. Once
+        // boot is done the fade-out is only paint: the menu showing through takes every tap.
+        val interaction = remember { MutableInteractionSource() }
+        val shield = if (visible) {
             Modifier
-                .fillMaxSize()
-                .background(backdrop)
-                // Consume taps while booting so no stray touch lands on the title screen underneath.
-                .clickable(remember { MutableInteractionSource() }, indication = null) {}
-                .semantics { contentDescription = "Loading Poker S.I." },
-        ) {
+                .clickable(interaction, indication = null) {}
+                .semantics { contentDescription = "Loading Poker S.I." }
+        } else {
+            Modifier.clearAndSetSemantics { }
+        }
+        CrtOverlay(Modifier.fillMaxSize().background(backdrop).then(shield)) {
             Box(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp), contentAlignment = Alignment.Center) {
                 MarqueeFrame(Modifier.widthIn(max = 360.dp).fillMaxWidth()) {
                     Column(
@@ -137,6 +148,20 @@ fun BootOverlay(
                 }
             }
         }
+    }
+}
+
+/**
+ * Suspends until [frames] frames in a row have each come within [lateMs] of the one before:
+ * the UI thread is keeping up, so a tap on what the boot screen uncovers is handled at once.
+ */
+private suspend fun awaitSmoothFrames(frames: Int = 3, lateMs: Long = 50L) {
+    var last = withFrameNanos { it }
+    var smooth = 0
+    while (smooth < frames) {
+        val now = withFrameNanos { it }
+        smooth = if (now - last <= lateMs * 1_000_000L) smooth + 1 else 0
+        last = now
     }
 }
 
