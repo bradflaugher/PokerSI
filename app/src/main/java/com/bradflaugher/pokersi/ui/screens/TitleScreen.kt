@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -25,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -136,13 +139,18 @@ private fun CardFan(size: androidx.compose.ui.unit.Dp = 54.dp) {
 private fun AttractLine(lines: List<String>) {
     val p = PixelTheme.palette
     val messages = lines.ifEmpty { listOf("PRESS START") }
-    var index by remember(messages) { mutableIntStateOf(0) }
-    var typed by remember(messages) { mutableIntStateOf(Int.MAX_VALUE) }
+    val latest by rememberUpdatedState(messages)
+    val animated = PixelTheme.animated
+    var index by remember { mutableIntStateOf(0) }
+    var typed by remember { mutableIntStateOf(if (animated) 0 else Int.MAX_VALUE) }
     var lit by remember { mutableStateOf(true) }
-    if (PixelTheme.animated) {
-        LaunchedEffect(messages) {
+    var activeText by remember { mutableStateOf(messages.first()) }
+    if (animated) {
+        LaunchedEffect(Unit) {
             while (true) {
-                val text = messages[index % messages.size]
+                val list = latest
+                val text = list[index % list.size]
+                activeText = text
                 lit = true
                 for (n in 0..text.length) {
                     typed = n
@@ -155,15 +163,17 @@ private fun AttractLine(lines: List<String>) {
                     lit = true
                     delay(160)
                 }
-                index = (index + 1) % messages.size
+                index = (index + 1) % latest.size
             }
         }
     }
-    val text = messages[index % messages.size]
+    val text = if (animated) activeText else messages.first()
     val shown = text.take(typed)
-    // Reserves two lines so the menu below never jumps; TalkBack reads the whole message.
+    // Stable two-line height scaled with font size (34dp at default scale, taller under Larger Text)
+    // so typing never shifts the menu buttons below or clips wrapped text.
+    val twoLines = with(LocalDensity.current) { maxOf(34.dp, (PixelType.Small.fontSize * 1.4f * 2f).toDp() + 6.dp) }
     Box(
-        Modifier.fillMaxWidth().heightIn(min = 34.dp).clearAndSetSemantics { contentDescription = text },
+        Modifier.fillMaxWidth().height(twoLines).clearAndSetSemantics { contentDescription = text },
         contentAlignment = Alignment.Center,
     ) {
         PixelText(

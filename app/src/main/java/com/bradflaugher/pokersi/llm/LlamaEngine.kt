@@ -20,6 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import com.bradflaugher.pokersi.debug.AiLog
@@ -116,6 +117,9 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
     private var activeGenId = 0L
     private var descriptor: ParcelFileDescriptor? = null
 
+    /** True once the native library check has run. Read/written on [dispatcher] only. */
+    private var initialized = false
+
     /** True once the native library is known to be loaded. Read on [dispatcher]. */
     private var available = false
 
@@ -126,25 +130,44 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
 
     init {
         scope.launch(dispatcher) {
-            available = LlamaNative.available
-            if (!available) {
-                setState(EngineState.Unavailable)
-                return@launch
+            // Let the first UI frames render and accept input before native library init
+            // and 400MB+ GGUF model loading compete for CPU and flash I/O.
+            delay(STARTUP_LOAD_DELAY_MS)
+            val current = Thread.currentThread()
+            val prevPriority = current.priority
+            current.priority = Thread.MIN_PRIORITY + 1
+            try {
+                if (!ensureInitializedOnThread()) return@launch
+                if (handle != 0L) return@launch // An explicit load() already succeeded during the startup delay.
+                val crashed = prefs.getString(KEY_LOADING, null)
+                if (crashed != null) {
+                    // The last load never finished: the process died in it (out of memory,
+                    // or a file llama.cpp chokes on). Don't crash again on every start.
+                    forget()
+                    setState(EngineState.Failed(
+                        "$crashed didn't finish loading last time (the phone may have run out of memory), so it wasn't loaded again.",
+                    ))
+                    return@launch
+                }
+                val remembered = rememberedModel() ?: return@launch
+                if (!loadOnThread(remembered)) forget()
+            } finally {
+                current.priority = prevPriority
             }
-            LlamaNative.init(app.applicationInfo.nativeLibraryDir)
-            val crashed = prefs.getString(KEY_LOADING, null)
-            if (crashed != null) {
-                // The last load never finished: the process died in it (out of memory,
-                // or a file llama.cpp chokes on). Don't crash again on every start.
-                forget()
-                setState(EngineState.Failed(
-                    "$crashed didn't finish loading last time (the phone may have run out of memory), so it wasn't loaded again.",
-                ))
-                return@launch
-            }
-            val remembered = rememberedModel() ?: return@launch
-            if (!loadOnThread(remembered)) forget()
         }
+    }
+
+    /** Initializes native backends once on [dispatcher]; safe to call from both startup and explicit [load]. */
+    private fun ensureInitializedOnThread(): Boolean {
+        if (initialized) return available
+        initialized = true
+        available = LlamaNative.available
+        if (!available) {
+            setState(EngineState.Unavailable)
+            return false
+        }
+        LlamaNative.init(app.applicationInfo.nativeLibraryDir)
+        return true
     }
 
     /**
@@ -160,7 +183,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
 
     /** On [dispatcher] only. */
     private fun loadOnThread(model: LocalModel): Boolean {
-        if (!available) return false
+        if (!ensureInitializedOnThread()) return false
         val location = model.location ?: return false
         freeCurrent()
         setState(EngineState.Loading(model.id, model.name))
@@ -342,6 +365,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
     companion object {
         private const val TAG = "LlamaEngine"
         private const val ENGINE = "ENGINE"
+        private const val STARTUP_LOAD_DELAY_MS = 300L
         const val CONTEXT_SIZE = 2048
         private const val KEY_ID = "id"
         private const val KEY_NAME = "name"

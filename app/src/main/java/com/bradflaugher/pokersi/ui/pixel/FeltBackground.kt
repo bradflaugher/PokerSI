@@ -1,19 +1,27 @@
 package com.bradflaugher.pokersi.ui.pixel
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.core.graphics.createBitmap
 import com.bradflaugher.pokersi.game.TableFelt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -135,15 +143,37 @@ fun FeltBackground(
 ) {
     val unit = LocalPixelUnit.current
     val felt = if (LocalPixelPalette.current.highContrast) colors.quiet() else colors
-    Box(
-        modifier.drawWithCache {
-            val block = max(1f, pixelSize?.toPx()?.let { floor(it) } ?: (unit * 2f))
-            val w = ceil(size.width / block).toInt().coerceAtLeast(1)
-            val h = ceil(size.height / block).toInt().coerceAtLeast(1)
-            val image = FeltArt.render(w, h, felt)
-            onDrawBehind { drawPixelArt(image, IntOffset.Zero, block.toInt()) }
-        },
-    ) { content() }
+    val animated = PixelTheme.animated
+    if (!animated) {
+        // Static renders (screenshots, previews) draw the felt synchronously so it is always in frame 1.
+        Box(
+            modifier.drawWithCache {
+                val block = max(1f, pixelSize?.toPx()?.let { floor(it) } ?: (unit * 2f))
+                val w = ceil(size.width / block).toInt().coerceAtLeast(1)
+                val h = ceil(size.height / block).toInt().coerceAtLeast(1)
+                val image = FeltArt.render(w, h, felt)
+                onDrawBehind { drawPixelArt(image, IntOffset.Zero, block.toInt()) }
+            },
+        ) { content() }
+        return
+    }
+    BoxWithConstraints(modifier) {
+        val density = LocalDensity.current
+        val block = max(1f, pixelSize?.let { with(density) { floor(it.toPx()) } } ?: (unit * 2f))
+        val w = ceil(constraints.maxWidth / block).toInt().coerceAtLeast(1)
+        val h = ceil(constraints.maxHeight / block).toInt().coerceAtLeast(1)
+        val cached = remember(w, h, felt) { FeltArt.renderIfCached(w, h, felt) }
+        val image by produceState(initialValue = cached, w, h, felt) {
+            value = FeltArt.renderIfCached(w, h, felt)
+                ?: withContext(Dispatchers.Default) { FeltArt.render(w, h, felt) }
+        }
+        Box(
+            Modifier.matchParentSize().drawBehind {
+                val bmp = image
+                if (bmp != null) drawPixelArt(bmp, IntOffset.Zero, block.toInt()) else drawRect(felt.mid)
+            },
+        ) { content() }
+    }
 }
 
 /** The felt texture, one pixel per felt block. */
@@ -179,6 +209,9 @@ object FeltArt {
         if (hash(x, y) > 0.985f) v += 0.12f
         return v.coerceIn(0f, 1f)
     }
+
+    /** Cached felt bitmap if already rendered, else null (never blocks). */
+    fun renderIfCached(w: Int, h: Int, colors: FeltColors): ImageBitmap? = cache.getIfPresent(listOf(w, h, colors))
 
     /** The texture as a bitmap, w x h felt blocks. */
     fun render(w: Int, h: Int, colors: FeltColors): ImageBitmap = cache.getOrPut(listOf(w, h, colors)) {
