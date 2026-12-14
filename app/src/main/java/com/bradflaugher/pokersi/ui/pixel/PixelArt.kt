@@ -267,6 +267,9 @@ internal class ArtCache<K : Any>(private val capacity: Int) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, ImageBitmap>?) = size > capacity
     }
 
-    @Synchronized
-    fun getOrPut(key: K, make: () -> ImageBitmap): ImageBitmap = map.getOrPut(key, make)
+    fun getOrPut(key: K, make: () -> ImageBitmap): ImageBitmap {
+        synchronized(this) { map[key]?.let { return it } }
+        val built = make()
+        synchronized(this) { return map.getOrPut(key) { built } }
+    }
 }
