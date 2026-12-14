@@ -164,9 +164,8 @@ fun FeltBackground(
         val h = ceil(constraints.maxHeight / block).toInt().coerceAtLeast(1)
         val cached = remember(w, h, felt) { FeltArt.renderIfCached(w, h, felt) }
         val image by produceState(initialValue = cached, w, h, felt) {
-            if (value == null) {
-                value = withContext(Dispatchers.Default) { FeltArt.render(w, h, felt) }
-            }
+            value = FeltArt.renderIfCached(w, h, felt)
+                ?: withContext(Dispatchers.Default) { FeltArt.render(w, h, felt) }
         }
         Box(
             Modifier.matchParentSize().drawBehind {

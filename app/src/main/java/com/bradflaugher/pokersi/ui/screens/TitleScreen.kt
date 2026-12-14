@@ -170,7 +170,7 @@ private fun AttractLine(lines: List<String>) {
     val shown = text.take(typed)
     // Fixed two-line height so typing never shifts the menu buttons below; TalkBack reads the whole message.
     Box(
-        Modifier.fillMaxWidth().height(38.dp).clearAndSetSemantics { contentDescription = text },
+        Modifier.fillMaxWidth().height(34.dp).clearAndSetSemantics { contentDescription = text },
         contentAlignment = Alignment.Center,
     ) {
         PixelText(

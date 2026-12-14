@@ -213,9 +213,9 @@ fun PixelCardFan(
     }
     // Render the 8x RotSprite fan off the main thread on live launches so TitleScreen accepts taps immediately.
     val fan by produceState(initialValue = cached, cards, degrees, palette, animated) {
-        if (value == null) {
-            value = withContext(Dispatchers.Default) { CardFanArt.fan(cards, degrees, palette = palette) }
-        }
+        val ready = if (animated) CardFanArt.fanIfCached(cards, degrees, palette = palette)
+        else CardFanArt.fan(cards, degrees, palette = palette)
+        value = ready ?: withContext(Dispatchers.Default) { CardFanArt.fan(cards, degrees, palette = palette) }
     }
     val t = if (animated) {
         rememberInfiniteTransition(label = "fan").animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(3600, easing = LinearEasing)), label = "t")
