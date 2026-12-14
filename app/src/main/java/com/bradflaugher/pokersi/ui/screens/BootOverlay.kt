@@ -51,12 +51,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * is set.
  *
  * What is under it is live the moment it can be seen. It stays up while
- * [busy] (the engine is still starting: loading a model reads the whole file
- * and slows every thread of the app, so a menu shown mid-load ignores taps),
- * capped at [MAX_BOOT_MS] so a huge model never holds the menu up for long.
- * It takes taps only while [visible] (while it hides the menu), never during
- * its fade-out, and it does not call [onReady] until the UI thread is keeping
- * up with frames ([awaitSmoothFrames]), so it never lifts mid-stall.
+ * [busy] (the engine is still starting and loading its model), capped at
+ * [MAX_BOOT_MS] so a large model never holds the menu up. It takes taps only
+ * while [visible] (while it hides the menu), never during its fade-out, and
+ * it does not call [onReady] until the UI thread is keeping up with frames
+ * ([awaitSmoothFrames]), so it never lifts mid-stall.
  */
 @Composable
 fun BootOverlay(
@@ -171,5 +170,5 @@ private suspend fun awaitSmoothFrames(frames: Int = 3, lateMs: Long = 50L) {
 
 private val TITLE_ROYAL_FLUSH: List<Card> by lazy { Card.parseList("Ts Js Qs Ks As") }
 internal const val MIN_BOOT_MS = 550L
-internal const val MAX_BOOT_MS = 10_000L
+internal const val MAX_BOOT_MS = 1_500L
 private const val FADE_OUT_MS = 220

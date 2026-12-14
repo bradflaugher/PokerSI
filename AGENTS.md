@@ -166,12 +166,13 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
 - **What you can see, you can tap.** The cold-start boot screen
   (`BootOverlay`) takes taps only while it hides the menu. The moment boot
   is done its fade-out is only paint and the menu under it is live. It
-  stays up until the engine has settled (`LlamaEngine.starting`: native
-  libraries and the remembered model loaded; a load maps and reads the
-  whole file, which slows every thread, so a menu shown mid-load ignores
-  taps), capped at `MAX_BOOT_MS`, and until the UI thread is keeping up
-  with frames. With the debug console on, `StartupTrace` notes each cold
-  start in it (menu live, engine settled, UI stalls, window focus, screen changes, late or cancelled touches). The title
+  waits a moment for the engine (`LlamaEngine.starting`, capped at
+  `MAX_BOOT_MS`) and until the UI thread is keeping up with frames. With
+  the debug console on, `StartupTrace` notes each cold start in it (menu
+  live, engine settled, UI stalls, window focus, screen changes, late or
+  cancelled touches): a window that loses focus right after boot means
+  something outside the app (such as Play services' Game Dashboard
+  overlay) is over it. The title
   (and, on first launch, the tour) are composed under it, so nothing heavy
   is left for the moment it lifts. `ColdStartTest` steps a whole cold start
   frame by frame to hold this.

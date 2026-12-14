@@ -96,8 +96,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
     /**
      * True from process start until the engine has settled: the native libraries are
      * loaded and the model remembered from last time is loaded (or failed, or there is
-     * none). Loading maps and reads the whole model file, which slows every thread of
-     * the app, the UI thread included, so the boot screen stays up for it.
+     * none). The boot screen waits for it, but not for long.
      */
     val starting: StateFlow<Boolean> = _starting.asStateFlow()
 
@@ -139,9 +138,12 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
 
     init {
         scope.launch(dispatcher) {
-            // Native init and the remembered model load start at once, behind the boot screen,
-            // which waits for [starting] to clear. Full priority: nothing is on screen to
-            // keep smooth yet, and the sooner this is over the sooner the menu shows.
+            // Native init and the remembered model load start at once, behind the boot screen
+            // (which waits a moment for [starting] to clear), at background priority so the
+            // menu's animations stay smooth if it shows first; then normal priority again.
+            val current = Thread.currentThread()
+            val prevPriority = current.priority
+            current.priority = Thread.MIN_PRIORITY + 1
             try {
                 if (!ensureInitializedOnThread()) return@launch
                 if (handle != 0L) return@launch // An explicit load() already succeeded.
@@ -158,6 +160,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
                 val remembered = rememberedModel() ?: return@launch
                 if (!loadOnThread(remembered)) forget()
             } finally {
+                current.priority = prevPriority
                 _starting.value = false
             }
         }
