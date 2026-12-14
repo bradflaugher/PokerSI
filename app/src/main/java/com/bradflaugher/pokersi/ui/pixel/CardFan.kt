@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.bradflaugher.pokersi.engine.Card
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
@@ -48,6 +49,7 @@ object CardFanArt {
     private val cache = object : LinkedHashMap<Any, Fan>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Fan>?) = size > 4
     }
+    private val keyLocks = ConcurrentHashMap<Any, Any>()
 
     private const val MARGIN = 6
 
@@ -69,9 +71,14 @@ object CardFanArt {
     fun fan(cards: List<Card>, degrees: Float = 7f, step: Int = 33, palette: PixelPalette = PixelPalette.Default): Fan {
         val key = listOf(cards, degrees, step, palette)
         synchronized(this) { cache[key]?.let { return it } }
-        val (image, glow) = build(cards, degrees, step, palette)
-        val created = Fan(image.toImageBitmap(), glow.toImageBitmap())
-        synchronized(this) { return cache.getOrPut(key) { created } }
+        // Deduplicate concurrent builds for the same key (e.g. BootOverlay + TitleScreen) without blocking other keys.
+        val lock = keyLocks.computeIfAbsent(key) { Any() }
+        return synchronized(lock) {
+            synchronized(this) { cache[key]?.let { return@synchronized it } }
+            val (image, glow) = build(cards, degrees, step, palette)
+            val created = Fan(image.toImageBitmap(), glow.toImageBitmap())
+            synchronized(this) { cache.getOrPut(key) { created } }
+        }
     }
 
     private data class Bounds(val w: Int, val h: Int, val ox: Double, val oy: Double)

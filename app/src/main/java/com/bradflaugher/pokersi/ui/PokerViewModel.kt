@@ -50,6 +50,11 @@ class PokerViewModel(app: Application) : AndroidViewModel(app) {
     /** The debug console is dropped down (only ever while SETTINGS > DEBUG CONSOLE is on). */
     val console: StateFlow<Boolean> = _console.asStateFlow()
 
+    private val _booted = MutableStateFlow(false)
+
+    /** True once the brief cold-start cabinet boot screen has finished (survives rotation). */
+    val booted: StateFlow<Boolean> = _booted.asStateFlow()
+
     /** The back stack; the last entry is showing. */
     val backStack = mutableStateListOf(Screen.Title)
 
@@ -102,8 +107,16 @@ class PokerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissTips() = guide.closeTour()
 
-    /** Screenshot and test launches start without the tour or table hints, and still see them next launch. */
-    fun skipTips() = guide.skipForLaunch()
+    /** Marks the cold-start boot screen done for this process/ViewModel lifetime. */
+    fun finishBoot() {
+        _booted.value = true
+    }
+
+    /** Screenshot and test launches start without the tour, boot screen or table hints, and still see them next launch. */
+    fun skipTips() {
+        _booted.value = true
+        guide.skipForLaunch()
+    }
 
     fun go(screen: Screen) {
         if (screen == Screen.Title) daily.refresh()
