@@ -63,6 +63,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        StartupTrace.mark("activity paused (another activity is coming up over it)", SystemClock.uptimeMillis())
+    }
+
+    override fun onResume() {
+        super.onResume()
+        StartupTrace.mark("activity resumed", SystemClock.uptimeMillis())
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        StartupTrace.mark(if (isTopResumedActivity) "top activity" else "no longer the top activity", SystemClock.uptimeMillis())
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         StartupTrace.mark(if (hasFocus) "window focused" else "window lost focus", SystemClock.uptimeMillis())
@@ -77,7 +92,12 @@ class MainActivity : ComponentActivity() {
         }
         if (what != null) {
             val now = SystemClock.uptimeMillis()
-            StartupTrace.touch("$what at ${ev.x.toInt()},${ev.y.toInt()}", now - ev.eventTime, now)
+            val under = when {
+                ev.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED != 0 -> " (under another window)"
+                ev.flags and MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED != 0 -> " (another window covers part of the screen)"
+                else -> ""
+            }
+            StartupTrace.touch("$what at ${ev.x.toInt()},${ev.y.toInt()}$under", now - ev.eventTime, now)
         }
         return super.dispatchTouchEvent(ev)
     }
