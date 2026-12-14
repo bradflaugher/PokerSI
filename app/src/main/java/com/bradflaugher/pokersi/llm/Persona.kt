@@ -21,6 +21,8 @@ data class Persona(
     /** 0 = never bluffs, 1 = bluffs constantly. */
     val bluffiness: Float,
     val seed: Long = name.hashCode().toLong(),
+    /** In-character sit-down welcome spoken at the start of a table, before any play happens. */
+    val greeting: String = "",
 ) {
     /** Sampling temperature: wilder characters sample hotter. */
     val temperature: Float get() = (0.6f + 0.3f * (bluffiness + aggression) / 2f).coerceIn(0.6f, 0.9f)

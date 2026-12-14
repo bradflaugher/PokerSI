@@ -276,6 +276,7 @@ data class SettingsUi(
     val tableTalk: Boolean = true,
     val handBlur: Boolean = true,
     val volume: SoundVolume = SoundVolume.HIGH,
+    val musicVolume: SoundVolume = SoundVolume.HIGH,
     val tableFelt: TableFelt = TableFelt.GREEN,
     val confirmExit: Boolean = true,
     val largerText: Boolean = false,
@@ -298,6 +299,7 @@ class SettingsCallbacks(
     val onTableTalk: (Boolean) -> Unit = {},
     val onHandBlur: (Boolean) -> Unit = {},
     val onVolume: (SoundVolume) -> Unit = {},
+    val onMusicVolume: (SoundVolume) -> Unit = {},
     val onTableFelt: (TableFelt) -> Unit = {},
     val onConfirmExit: (Boolean) -> Unit = {},
     val onLargerText: (Boolean) -> Unit = {},
@@ -349,15 +351,17 @@ fun SettingsScreen(settings: SettingsUi, callbacks: SettingsCallbacks, modifier:
                 PixelPanel(Modifier.readable(), title = "SOUND & FEEL", paddingUnits = 2) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         ToggleRow("SOUND", "Chiptune bleeps", settings.sound, callbacks.onSound)
+                        ChoiceSetting("SOUND VOLUME", if (settings.sound) "How loud the bleeps are" else "Switch SOUND on to choose") {
+                            ChoiceRow(SoundVolume.entries, settings.volume, { it.label }, callbacks.onVolume, enabled = settings.sound, sound = null)
+                        }
                         ToggleRow("MUSIC", "Background music", settings.music, callbacks.onMusic)
                         if (settings.music) {
                             ChoiceSetting("MUSIC STYLE", "Casino lounge jazz or upbeat AI techno") {
                                 ChoiceRow(MusicTrack.entries, settings.musicTrack, { it.label }, callbacks.onMusicTrack)
                             }
                         }
-                        val audioOn = settings.sound || settings.music
-                        ChoiceSetting("VOLUME", if (audioOn) "How loud sound and music are" else "Switch SOUND or MUSIC on to choose") {
-                            ChoiceRow(SoundVolume.entries, settings.volume, { it.label }, callbacks.onVolume, enabled = audioOn, sound = null)
+                        ChoiceSetting("MUSIC VOLUME", if (settings.music) "How loud the background music is" else "Switch MUSIC on to choose") {
+                            ChoiceRow(SoundVolume.entries, settings.musicVolume, { it.label }, callbacks.onMusicVolume, enabled = settings.music, sound = null)
                         }
                         ToggleRow("HAPTICS", "Buzz on buttons", settings.haptics, callbacks.onHaptics)
                         ChoiceSetting("TABLE FELT", "Pick the cloth behind the table") {

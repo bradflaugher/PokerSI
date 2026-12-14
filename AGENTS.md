@@ -130,8 +130,9 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
   when it is on.
 - **Table talk stays fresh.** Small models parrot whatever the prompt
   repeats, so the catchphrase is not in the prompt (one opponent greets with
-  their catchphrase when sitting down at a fresh table, and `TalkPlan` offers
-  catchphrases only now and then). Each
+  an in-character sit-down welcome when sitting down at a fresh table, and
+  `LlmAgent.talk` uses canned greetings before the first play of Hand #1;
+  `TalkPlan` offers catchphrases only once play is underway). Each
   prompt carries a short, varied hint (react to the last action, answer
   whoever spoke, tease someone, the pot, the board, something in
   character), the latest lines by others and the character's own last

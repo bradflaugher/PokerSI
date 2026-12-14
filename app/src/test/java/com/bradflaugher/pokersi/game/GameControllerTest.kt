@@ -333,9 +333,9 @@ class GameControllerTest {
         val said = memories[0].recent(100)
         assertTrue(said.isNotEmpty())
         assertTrue("with the speakers' names", said.all { line -> c.table.value.opponents.any { it.name == line.speaker } })
-        // One opponent sits down with their catchphrase, then the agents talk.
-        val hellos = c.table.value.opponents.mapNotNull { it.profile?.catchphrase?.takeIf(String::isNotBlank) }.toSet()
-        assertTrue("first line is one opponent's catchphrase", said.first().text in hellos)
+        // One opponent sits down with their greeting, then the agents talk.
+        val hellos = c.table.value.opponents.mapNotNull { it.profile?.greeting?.takeIf(String::isNotBlank) }.toSet()
+        assertTrue("first line is one opponent's greeting", said.first().text in hellos)
         assertEquals("line 0", said[1].text)
 
         c.playAgain()
@@ -451,13 +451,13 @@ class GameControllerTest {
     }
 
     @Test
-    fun oneOpponentAtANewTableSaysTheirCatchphrase() = runTest {
+    fun oneOpponentAtANewTableSaysTheirGreeting() = runTest {
         val c = controller()
         c.startQuick(config(opponents = 3, seed = 9L))
         runCurrent()
         val opponents = c.table.value.opponents
         assertEquals(1, c.table.value.handNumber)
-        val phrases = opponents.mapNotNull { s -> s.profile?.catchphrase?.takeIf(String::isNotBlank)?.let { s.name to it } }
+        val phrases = opponents.mapNotNull { s -> s.profile?.greeting?.takeIf(String::isNotBlank)?.let { s.name to it } }
         assertTrue(phrases.isNotEmpty())
         val said = c.talk.recent(100).map { it.speaker to it.text }
         val greetings = said.filter { it in phrases }
@@ -470,7 +470,7 @@ class GameControllerTest {
         t.beginTable()
         runCurrent()
         val tourSaid = t.talk.recent(100).map { it.speaker to it.text }
-        val tourPhrases = t.table.value.opponents.mapNotNull { s -> s.profile?.catchphrase?.takeIf(String::isNotBlank)?.let { s.name to it } }
+        val tourPhrases = t.table.value.opponents.mapNotNull { s -> s.profile?.greeting?.takeIf(String::isNotBlank)?.let { s.name to it } }
         val tourGreetings = tourSaid.filter { it in tourPhrases }
         assertEquals("only one tour opponent greets at a fresh table: $tourSaid", 1, tourGreetings.size)
         t.stop()
@@ -933,12 +933,28 @@ class GameControllerTest {
                 }
             }
         })
-        // Heads-up: seat 0 (button/SB) acts FIRST pre-flop before any bot has decided.
+        // Heads-up: seat 0 (button/SB) acts FIRST pre-flop on Hand #1.
+        // Only the single sit-down greeting shows before the first play — no stacked chatter flood.
         c.startQuick(config(opponents = 1, seed = 7L))
         runCurrent()
-        assertNotNull("human is first to act", c.table.value.humanTurn)
+        assertNotNull("human is first to act on Hand #1", c.table.value.humanTurn)
         assertEquals("no bot has decided yet", 0, botDecisions)
-        assertEquals("opponent still talked while human thinks", listOf(1), talkSeats)
+        assertEquals("no extra idle talk stacked on top of sit-down greeting", emptyList<Int>(), talkSeats)
+        assertEquals("only the single sit-down greeting recorded", 1, c.talk.recent(10).size)
+
+        // Advance to a later hand where the human again acts first (button rotates every 2 hands in heads-up).
+        var guard = 0
+        while (guard++ < 40) {
+            val state = c.table.value
+            if (state.handNumber >= 3 && state.humanTurn != null) break
+            when {
+                state.humanTurn != null -> c.act(if (state.humanTurn.legal.canFold && !state.humanTurn.legal.canCheck) Decision.Fold else Decision.Check)
+                state.phase == TablePhase.HandOver -> c.next()
+            }
+            runCurrent()
+        }
+        assertTrue("reached Hand #3+ with human acting first", c.table.value.handNumber >= 3 && c.table.value.humanTurn != null)
+        assertTrue("opponent talked while human thinks when acting first", talkSeats.isNotEmpty())
         assertEquals("Waiting on you!", c.table.value.opponents.first().chatter)
         c.stop()
     }
@@ -962,9 +978,16 @@ class GameControllerTest {
         )
         c.startQuick(config(opponents = 2, seed = 7L))
         runCurrent()
-        // Wait for the human's turn (past any initial greeting if any).
+        // Play the opening human action on Hand #1 so we are past the single sit-down greeting.
+        val openingTurn = c.table.value.humanTurn
+        if (openingTurn != null) {
+            c.act(if (openingTurn.legal.canCheck) Decision.Check else Decision.Call)
+            runCurrent()
+        }
+        // Wait for the next human turn (e.g. flop) after bots have acted.
         var guard = 0
         while (c.table.value.humanTurn == null && guard++ < 50) {
+            if (c.table.value.phase == TablePhase.HandOver) c.next()
             advanceTimeBy(100)
             runCurrent()
         }

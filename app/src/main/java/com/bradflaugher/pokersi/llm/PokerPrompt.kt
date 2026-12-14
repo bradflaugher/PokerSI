@@ -192,6 +192,7 @@ object PokerPrompt {
         val user = buildString {
             appendLine("Hand #${context.handNumber}, ${context.street}. Pot: ${context.pot}.")
             if (context.board.isNotEmpty()) appendLine("Board: ${context.board.joinToString(" ")}.")
+            if (!TalkPlan.hasAnyAction(context)) appendLine("No one has acted yet this hand.")
             if (plan.others.isNotEmpty()) {
                 appendLine("Table talk:")
                 for (line in plan.others) appendLine("- ${line.speaker}: \"${line.text}\"")

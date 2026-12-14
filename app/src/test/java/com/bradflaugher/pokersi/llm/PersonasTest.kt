@@ -12,11 +12,13 @@ class PersonasTest {
         assertTrue(many.map { it.name }.toSet().size >= 40)
         assertTrue(Personas.generatedNames.toSet().size >= 80)
         for (p in many + Personas.handWritten) {
-            assertTrue(p.name.isNotBlank() && p.bio.isNotBlank() && p.catchphrase.isNotBlank())
+            assertTrue(p.name.isNotBlank() && p.bio.isNotBlank() && p.catchphrase.isNotBlank() && p.greeting.isNotBlank())
             assertTrue(p.temperature in 0.6f..0.9f)
             listOf(p.tightness, p.aggression, p.bluffiness).forEach { assertTrue(it in 0f..1f) }
-            // Catchphrases are spoken inside the prompt's quotes.
+            // Catchphrases and greetings are spoken inside the prompt's quotes.
             assertTrue(!p.catchphrase.contains('"'))
+            assertTrue(!p.greeting.contains('"'))
+            assertTrue("greeting shouldn't be a mid-hand catchphrase: ${p.greeting}", p.greeting != p.catchphrase)
         }
     }
 
