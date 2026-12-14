@@ -171,7 +171,7 @@ Same as the author's other Android apps (bf-12c, CozyGrams):
   whole file, which slows every thread, so a menu shown mid-load ignores
   taps), capped at `MAX_BOOT_MS`, and until the UI thread is keeping up
   with frames. With the debug console on, `StartupTrace` notes each cold
-  start in it (menu live, engine settled, UI stalls, late touches). The title
+  start in it (menu live, engine settled, UI stalls, window focus, screen changes, late or cancelled touches). The title
   (and, on first launch, the tour) are composed under it, so nothing heavy
   is left for the moment it lifts. `ColdStartTest` steps a whole cold start
   frame by frame to hold this.

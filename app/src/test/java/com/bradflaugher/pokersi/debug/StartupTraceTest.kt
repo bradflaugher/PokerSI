@@ -28,13 +28,13 @@ class StartupTraceTest {
         assertTrue(StartupTrace.frame(1_032L))
         assertTrue(StartupTrace.frame(1_500L))
         StartupTrace.mark("boot screen lifted, menu live", 1_600L)
-        StartupTrace.touch(down = true, lagMs = 320L, now = 1_700L)
+        StartupTrace.touch("down at 540,1300", lagMs = 320L, now = 1_700L)
         assertEquals(
             listOf(
                 "cold start",
                 "+500 ms: UI thread stalled for 468 ms",
                 "+600 ms: boot screen lifted, menu live",
-                "+700 ms: touch down reached the app 320 ms late",
+                "+700 ms: touch down at 540,1300 reached the app 320 ms late",
             ),
             titles(),
         )
@@ -45,7 +45,7 @@ class StartupTraceTest {
         StartupTrace.begin(0L)
         assertTrue(StartupTrace.frame(10L))
         assertFalse("frames are no longer watched", StartupTrace.frame(StartupTrace.WINDOW_MS + 500L))
-        StartupTrace.touch(down = true, lagMs = 900L, now = StartupTrace.WINDOW_MS + 600L)
+        StartupTrace.touch("down at 1,1", lagMs = 900L, now = StartupTrace.WINDOW_MS + 600L)
         assertEquals(listOf("cold start"), titles())
     }
 
