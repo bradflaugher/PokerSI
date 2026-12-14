@@ -26,7 +26,7 @@ interface OpponentBrains {
 
     /**
      * True while a cold start is still setting the opponents up (loading the native
-     * libraries and the model remembered from last time). The boot screen waits for it.
+     * libraries and the model remembered from last time). The boot screen waits a moment for it.
      */
     val starting: StateFlow<Boolean> get() = NOT_STARTING
 

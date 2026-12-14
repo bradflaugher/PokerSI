@@ -1,5 +1,6 @@
 package com.bradflaugher.pokersi
 
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Choreographer
@@ -35,7 +36,24 @@ class MainActivity : ComponentActivity() {
             CardArt.prewarm()
         }
         setContent { PokerSiApp(vm) }
+        unlockRotation()
         if (savedInstanceState == null) traceStartup()
+    }
+
+    /**
+     * The manifest starts the activity in portrait only so that Play services' Game
+     * Dashboard overlay lets touches through at once (see the manifest); this gives
+     * rotation back. A phone waits for the boot screen to lift, well after the overlay
+     * has made up its mind. A tablet, foldable or desktop window, which may well start
+     * in landscape, gets it back straight away.
+     */
+    private fun unlockRotation() {
+        val unlock = { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        if (resources.configuration.smallestScreenWidthDp >= LARGE_SCREEN_DP) return unlock()
+        lifecycleScope.launch {
+            vm.booted.first { it }
+            unlock()
+        }
     }
 
     /** With the debug console on, notes this cold start in it (see [StartupTrace]). */
@@ -63,21 +81,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onPause() {
-        super.onPause()
-        StartupTrace.mark("activity paused (another activity is coming up over it)", SystemClock.uptimeMillis())
-    }
-
-    override fun onResume() {
-        super.onResume()
-        StartupTrace.mark("activity resumed", SystemClock.uptimeMillis())
-    }
-
-    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
-        super.onTopResumedActivityChanged(isTopResumedActivity)
-        StartupTrace.mark(if (isTopResumedActivity) "top activity" else "no longer the top activity", SystemClock.uptimeMillis())
-    }
-
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         StartupTrace.mark(if (hasFocus) "window focused" else "window lost focus", SystemClock.uptimeMillis())
@@ -92,12 +95,7 @@ class MainActivity : ComponentActivity() {
         }
         if (what != null) {
             val now = SystemClock.uptimeMillis()
-            val under = when {
-                ev.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED != 0 -> " (under another window)"
-                ev.flags and MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED != 0 -> " (another window covers part of the screen)"
-                else -> ""
-            }
-            StartupTrace.touch("$what at ${ev.x.toInt()},${ev.y.toInt()}$under", now - ev.eventTime, now)
+            StartupTrace.touch("$what at ${ev.x.toInt()},${ev.y.toInt()}", now - ev.eventTime, now)
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -112,6 +110,9 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        /** From this smallest width (dp) up the screen is a tablet's, not a phone's. */
+        private const val LARGE_SCREEN_DP = 600
+
         /** `am start --ez com.bradflaugher.pokersi.SKIP_TIPS true`: open without the first-run tips. */
         const val EXTRA_SKIP_TIPS = "com.bradflaugher.pokersi.SKIP_TIPS"
     }

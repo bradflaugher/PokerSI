@@ -59,6 +59,17 @@ class InvariantsTest {
     }
 
     @Test
+    fun startsInPortraitSoTheGameDashboardOverlayLetsTapsThroughAndUnlocksAfterBoot() {
+        // Play services' Game Dashboard swallows two seconds of taps at each cold start of
+        // a game that declares no orientation. The activity starts in portrait and then
+        // gives rotation back itself.
+        assertTrue(manifest.contains("android:appCategory=\"game\""))
+        assertTrue(manifest.contains("android:screenOrientation=\"portrait\""))
+        val activity = File(app, "src/main/java/com/bradflaugher/pokersi/MainActivity.kt").readText()
+        assertTrue("MainActivity must give rotation back", activity.contains("requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED"))
+    }
+
+    @Test
     fun onlyTheExpectedPermissions() {
         val own = setOf(
             "android.permission.INTERNET",
