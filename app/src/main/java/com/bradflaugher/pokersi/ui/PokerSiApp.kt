@@ -60,6 +60,7 @@ import com.bradflaugher.pokersi.ui.pixel.Sfx
 import com.bradflaugher.pokersi.ui.pixel.rememberChiptuneSound
 import com.bradflaugher.pokersi.ui.pixel.rememberLoungeMusic
 import com.bradflaugher.pokersi.ui.screens.BodyText
+import com.bradflaugher.pokersi.ui.screens.BootOverlay
 import com.bradflaugher.pokersi.ui.screens.ChoiceRow
 import com.bradflaugher.pokersi.ui.screens.ChooseTableScreen
 import com.bradflaugher.pokersi.ui.screens.ConfirmDialog
@@ -145,7 +146,9 @@ fun PokerSiApp(vm: PokerViewModel) {
         ) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 val touring by vm.guide.tour.collectAsStateWithLifecycle()
-                Box(Modifier.fillMaxSize().modalBehind(touring)) {
+                val booted by vm.booted.collectAsStateWithLifecycle()
+                val bootLabel by vm.brains.label.collectAsStateWithLifecycle()
+                Box(Modifier.fillMaxSize().modalBehind(touring || !booted)) {
                 when (vm.backStack.last()) {
                     Screen.Title -> TitleRoute(vm)
                     Screen.Picker -> PickerRoute(vm)
@@ -163,7 +166,8 @@ fun PokerSiApp(vm: PokerViewModel) {
                 }
                 BackHandler(enabled = vm.backStack.size > 1 && vm.backStack.last() !in setOf(Screen.Table, Screen.Run)) { vm.back() }
                 // The tour, over the title on first launch (or wherever TAKE THE TOUR was tapped).
-                if (touring) TourOverlay(onDismiss = vm::dismissTips)
+                if (touring && booted) TourOverlay(onDismiss = vm::dismissTips)
+                BootOverlay(visible = !booted, brainLabel = bootLabel, onReady = vm::finishBoot)
                 if (debug) {
                     val entries by AiLog.entries.collectAsStateWithLifecycle()
                     DebugConsole(entries, console, onClose = vm::closeConsole, onClear = AiLog::clear)
