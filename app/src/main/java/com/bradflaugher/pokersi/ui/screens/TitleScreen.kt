@@ -5,11 +5,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -22,11 +27,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -71,40 +76,34 @@ fun TitleScreen(
     dailyLabel: String = "DAILY TOUR",
     attract: List<String> = listOf("PRESS START"),
 ) {
-    val p = PixelTheme.palette
-    ArcadeScreen(modifier) {
+    ArcadeScreen(modifier, bottomBar = { StatusLine(brainLabel) }) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth > maxHeight
-            Column(Modifier.fillMaxSize()) {
-                if (wide) {
-                    Row(Modifier.weight(1f).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            TitleMarquee()
-                            CardFan()
-                            AttractLine(attract)
-                        }
-                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TitleMenu(hasSavedRun, callbacks, dailyLabel)
-                        }
+            if (wide) {
+                Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        TitleMarquee()
+                        CardFan()
+                        AttractLine(attract)
                     }
-                } else {
-                    BoxWithConstraints(Modifier.weight(1f)) {
-                        val tall = maxHeight
-                        Column(
-                            Modifier.verticalScroll(rememberScrollState()).heightIn(min = tall).padding(horizontal = 16.dp, vertical = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.SpaceEvenly,
-                        ) {
-                            TitleMarquee(Modifier.readable(520.dp))
-                            CardFan(if (tall > 640.dp) 72.dp else 56.dp)
-                            AttractLine(attract)
-                            Column(Modifier.readable(460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TitleMenu(hasSavedRun, callbacks, dailyLabel)
-                            }
-                        }
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TitleMenu(hasSavedRun, callbacks, dailyLabel)
                     }
                 }
-                StatusLine(brainLabel)
+            } else {
+                val tall = maxHeight
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = tall).padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    TitleMarquee(Modifier.readable(520.dp))
+                    CardFan(if (tall > 640.dp) 72.dp else 56.dp)
+                    AttractLine(attract)
+                    Column(Modifier.readable(460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TitleMenu(hasSavedRun, callbacks, dailyLabel)
+                    }
+                }
             }
         }
     }
@@ -209,7 +208,12 @@ private fun TitleMenu(hasSavedRun: Boolean, callbacks: TitleCallbacks, dailyLabe
     }
 }
 
-/** The cabinet's bottom status strip: who is playing the opponents. */
+/**
+ * The cabinet's bottom status strip: who is playing the opponents.
+ * Extends its solid black fill all the way to the bottom edge behind the
+ * system gesture/navigation bar so no felt peeks underneath, while keeping
+ * its text clear of system insets.
+ */
 @Composable
 private fun StatusLine(brainLabel: String) {
     val p = PixelTheme.palette
@@ -217,10 +221,12 @@ private fun StatusLine(brainLabel: String) {
     Row(
         Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
             .drawBehind {
                 pxRect(0, 0, size.width.toInt(), unit, p.gold)
-                pxRect(0, unit, size.width.toInt(), size.height.toInt() - unit, Color(0xEE05071C))
+                pxRect(0, unit, size.width.toInt(), size.height.toInt() - unit, p.cabinetBlack)
             }
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -1,12 +1,16 @@
 package com.bradflaugher.pokersi.ui.screens
 
+import android.graphics.Insets
+import android.view.WindowInsets
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -16,6 +20,7 @@ import com.bradflaugher.pokersi.ui.pixel.LocalPixelRenderMode
 import com.bradflaugher.pokersi.ui.pixel.PixelRenderMode
 import com.bradflaugher.pokersi.ui.pixel.PixelTheme
 import com.bradflaugher.pokersi.ui.screenshot.registerComponentActivity
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -63,5 +68,45 @@ class TitleStartupTest {
         mainClock.advanceTimeBy(16)
         // First attract line stays active instead of resetting back to character 0.
         onNodeWithContentDescription("WELCOME, PLAYER ONE").assertExists()
+    }
+
+    @Test
+    fun statusBarExtendsBehindBottomGestureInsetWhileKeepingTextClear() = runComposeUiTest {
+        val gestureInsetPx = 64
+        lateinit var rootView: android.view.View
+        setContent {
+            rootView = LocalView.current
+            CompositionLocalProvider(LocalPixelRenderMode provides PixelRenderMode.Static) {
+                PixelTheme {
+                    TitleScreen(
+                        brainLabel = "HOUSE BOT",
+                        hasSavedRun = false,
+                        callbacks = TitleCallbacks(),
+                    )
+                }
+            }
+        }
+        runOnUiThread {
+            val insets = WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, gestureInsetPx))
+                .build()
+            rootView.dispatchApplyWindowInsets(insets)
+        }
+        waitForIdle()
+
+        val rootBounds = onRoot().fetchSemanticsNode().boundsInRoot
+        val statusBarBounds = onNodeWithText("OPPONENTS:", substring = true).fetchSemanticsNode().boundsInRoot
+        val labelBounds = onNodeWithText("OPPONENTS:", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+
+        assertEquals(
+            "Status bar should extend flush to the bottom edge behind gesture navigation",
+            rootBounds.bottom,
+            statusBarBounds.bottom,
+            0.5f,
+        )
+        assertTrue(
+            "Status bar text (${labelBounds.bottom}) should sit clear above the bottom gesture inset (${rootBounds.bottom - gestureInsetPx})",
+            labelBounds.bottom <= rootBounds.bottom - gestureInsetPx,
+        )
     }
 }
