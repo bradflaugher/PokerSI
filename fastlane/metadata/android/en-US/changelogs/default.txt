@@ -1,1 +1,1 @@
-Fixed: on Pixel phones the title menu ignored taps for about two seconds after a cold start (the system's game overlay was holding them). The menu now takes a tap the instant you see it.
+Fixed: the main menu's bottom opponent status bar now extends cleanly in black all the way to the bottom edge behind swipe gesture navigation instead of cutting off above the felt.

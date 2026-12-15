@@ -19,14 +19,19 @@ import androidx.compose.ui.unit.Density
 import com.bradflaugher.pokersi.ui.pixel.pixelUnitFor
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -74,19 +79,37 @@ val LocalTableFelt = compositionLocalOf { TableFelt.GREEN }
 
 /**
  * Every screen's frame: lamp-lit pixel felt under CRT glass, content kept
- * clear of system bars (edge to edge).
+ * clear of system bars (edge to edge). When [bottomBar] is supplied it sits
+ * flush to the bottom edge so its background fills behind the gesture/nav bar
+ * while its own content pads for the bottom inset.
  */
 @Composable
 fun ArcadeScreen(
     modifier: Modifier = Modifier,
     felt: FeltColors? = null,
     isTable: Boolean = false,
+    bottomBar: (@Composable () -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = felt ?: FeltColors.forFelt(LocalTableFelt.current, isTable = isTable)
     CrtOverlay(modifier.fillMaxSize()) {
         FeltBackground(Modifier.fillMaxSize(), colors = colors) {
-            TabletScaled(Modifier.fillMaxSize().safeDrawingPadding(), content)
+            if (bottomBar == null) {
+                TabletScaled(Modifier.fillMaxSize().safeDrawingPadding(), content)
+            } else {
+                TabletScaled(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                            content = content,
+                        )
+                        bottomBar()
+                    }
+                }
+            }
         }
     }
 }
