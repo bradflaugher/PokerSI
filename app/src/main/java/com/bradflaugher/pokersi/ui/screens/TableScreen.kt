@@ -904,6 +904,7 @@ private fun PreActionRow(pre: PreActionUi, structure: BettingStructure, onPick: 
                 option.label(pre.toCall, pre.stack, structure),
                 selected = option == pre.selected,
                 spoken = option.spoken(pre.toCall, structure),
+                immediateFold = option == PreAction.CheckFold && pre.toCall > 0,
                 onClick = { onPick(option) },
                 modifier = Modifier.weight(1f),
             )
@@ -912,7 +913,14 @@ private fun PreActionRow(pre: PreActionUi, structure: BettingStructure, onPick: 
 }
 
 @Composable
-private fun PreActionToggle(label: String, selected: Boolean, spoken: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun PreActionToggle(
+    label: String,
+    selected: Boolean,
+    spoken: String,
+    immediateFold: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val p = PixelTheme.palette
     val unit = LocalPixelUnit.current
     val haptic = LocalHapticFeedback.current
@@ -928,7 +936,7 @@ private fun PreActionToggle(label: String, selected: Boolean, spoken: String, on
                 player.play(Sfx.Blip)
                 onClick()
             }
-            .semantics { contentDescription = "When it's your turn: $spoken" }
+            .semantics { contentDescription = if (immediateFold) "Fold now" else "When it's your turn: $spoken" }
             .drawBehind {
                 val w = size.width.toInt(); val h = size.height.toInt()
                 pxBox(0, 0, w, h, unit, edge, face)

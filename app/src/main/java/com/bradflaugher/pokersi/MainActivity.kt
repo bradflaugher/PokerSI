@@ -3,19 +3,13 @@ package com.bradflaugher.pokersi
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.os.Bundle
-import android.os.SystemClock
-import android.view.Choreographer
 import android.view.KeyEvent
-import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.lifecycleScope
-import com.bradflaugher.pokersi.debug.AiLog
-import com.bradflaugher.pokersi.debug.StartupTrace
 import com.bradflaugher.pokersi.ui.PokerSiApp
 import com.bradflaugher.pokersi.ui.PokerViewModel
 import com.bradflaugher.pokersi.ui.pixel.CardArt
@@ -42,7 +36,6 @@ class MainActivity : ComponentActivity() {
         }
         setContent { PokerSiApp(vm) }
         unlockRotation()
-        if (savedInstanceState == null) traceStartup()
     }
 
     /**
@@ -59,50 +52,6 @@ class MainActivity : ComponentActivity() {
             vm.booted.first { it }
             unlock()
         }
-    }
-
-    /** With the debug console on, notes this cold start in it (see [StartupTrace]). */
-    private fun traceStartup() {
-        // Reading the setting makes the view model, which switches the console's log on.
-        if (!vm.settings.debugConsole.value || !AiLog.enabled) return
-        StartupTrace.begin(SystemClock.uptimeMillis())
-        val choreographer = Choreographer.getInstance()
-        choreographer.postFrameCallback(object : Choreographer.FrameCallback {
-            override fun doFrame(frameTimeNanos: Long) {
-                if (StartupTrace.frame(SystemClock.uptimeMillis())) choreographer.postFrameCallback(this)
-            }
-        })
-        lifecycleScope.launch {
-            vm.brains.starting.first { !it }
-            StartupTrace.mark("engine settled (${vm.brains.label.value})", SystemClock.uptimeMillis())
-        }
-        lifecycleScope.launch {
-            snapshotFlow { vm.backStack.last() }.collect { StartupTrace.mark("showing $it", SystemClock.uptimeMillis()) }
-        }
-        window.decorView.post { StartupTrace.mark("first frame laid out", SystemClock.uptimeMillis()) }
-        lifecycleScope.launch {
-            vm.booted.first { it }
-            StartupTrace.mark("boot screen lifted, menu live", SystemClock.uptimeMillis())
-        }
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        StartupTrace.mark(if (hasFocus) "window focused" else "window lost focus", SystemClock.uptimeMillis())
-    }
-
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        val what = when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> "down"
-            MotionEvent.ACTION_UP -> "up"
-            MotionEvent.ACTION_CANCEL -> "cancelled by the system"
-            else -> null
-        }
-        if (what != null) {
-            val now = SystemClock.uptimeMillis()
-            StartupTrace.touch("$what at ${ev.x.toInt()},${ev.y.toInt()}", now - ev.eventTime, now)
-        }
-        return super.dispatchTouchEvent(ev)
     }
 
     /** A hardware keyboard's backtick opens the debug console, as in Quake (when it is enabled). */

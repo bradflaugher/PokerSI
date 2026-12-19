@@ -813,6 +813,273 @@ class GameControllerTest {
     }
 
     @Test
+    fun tappingFoldWhileFacingABetFoldsImmediatelyAndHandsToHouseBot() = runTest {
+        val gate = mutableListOf<CompletableDeferred<Decision>>()
+        var started = 0
+        var cancelled = 0
+        val brains = brainsOf { _, _ ->
+            agentOf { _, _ ->
+                started++
+                val d = CompletableDeferred<Decision>()
+                gate += d
+                try {
+                    AgentReply(d.await())
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    cancelled++
+                    throw e
+                }
+            }
+        }
+        val c = controller(brains = brains, fastFold = true)
+        // 4-handed: advance until the human is waiting AND facing a bet (e.g. small blind preflop).
+        c.startQuick(config(opponents = 3, seed = 21L))
+        var guard = 0
+        while (guard++ < 100) {
+            runCurrent()
+            val state = c.table.value
+            val pre = state.preAction
+            if (pre != null && pre.toCall > 0 && gate.lastOrNull()?.isActive == true) break
+            when {
+                state.humanTurn != null -> c.act(if (state.humanTurn.legal.canCheck) Decision.Check else Decision.Call)
+                state.phase == TablePhase.HandOver -> c.next()
+                gate.lastOrNull()?.isActive == true -> gate.last().complete(Decision.Call)
+            }
+        }
+        val pre = c.table.value.preAction
+        assertNotNull("waiting while facing a bet", pre)
+        assertTrue("facing a bet (button shows FOLD)", pre!!.toCall > 0)
+        val startedBeforeFold = started
+
+        // Tapping FOLD folds right away, cancels the thinking LLM, and House Bot finishes the hand.
+        c.togglePreAction(PreAction.CheckFold)
+        assertTrue("folded immediately", c.table.value.human!!.folded)
+        runCurrent()
+        assertEquals("in-flight LLM decision cancelled immediately", 1, cancelled)
+        assertEquals("no additional LLM calls after folding", startedBeforeFold, started)
+        assertEquals("House Bot finished the hand immediately", TablePhase.HandOver, c.table.value.phase)
+        c.stop()
+    }
+
+    @Test
+    fun tappingCheckFoldWhenFreeWaitsForLlmAndChecksIfNoBet() = runTest {
+        val gate = mutableListOf<CompletableDeferred<Decision>>()
+        var cancelled = 0
+        val brains = brainsOf { _, _ ->
+            agentOf { _, _ ->
+                val d = CompletableDeferred<Decision>()
+                gate += d
+                try {
+                    AgentReply(d.await())
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    cancelled++
+                    throw e
+                }
+            }
+        }
+        val c = controller(brains = brains, fastFold = true)
+        c.startQuick(config(opponents = 3, seed = 21L))
+        // Advance until the human is waiting with nothing to call (e.g. big blind preflop or checked to post-flop).
+        var guard = 0
+        while (guard++ < 200) {
+            runCurrent()
+            val state = c.table.value
+            val pre = state.preAction
+            if (pre != null && pre.toCall == 0 && gate.lastOrNull()?.isActive == true) break
+            when {
+                state.humanTurn != null -> c.act(if (state.humanTurn.legal.canCheck) Decision.Check else Decision.Call)
+                state.phase == TablePhase.HandOver -> c.next()
+                gate.lastOrNull()?.isActive == true -> gate.last().complete(Decision.Call)
+            }
+        }
+        val pre = c.table.value.preAction
+        assertNotNull("waiting with free check", pre)
+        assertEquals("nothing to call (button shows CHECK/FOLD)", 0, pre!!.toCall)
+        val streetBefore = c.table.value.street
+
+        // Tapping CHECK/FOLD does NOT fold immediately — it waits for the LLM bots to think.
+        c.togglePreAction(PreAction.CheckFold)
+        runCurrent()
+        assertFalse("not folded while waiting for free check", c.table.value.human!!.folded)
+        assertEquals("CHECK/FOLD toggle stays armed", PreAction.CheckFold, c.table.value.preAction?.selected)
+        assertEquals("in-flight LLM NOT cancelled", 0, cancelled)
+
+        // Bots limp/check around without raising -> human checks for free and sees the next street.
+        var steps = 0
+        while (c.table.value.street == streetBefore && c.table.value.phase == TablePhase.Playing && steps++ < 20) {
+            gate.lastOrNull()?.takeIf { it.isActive }?.complete(Decision.Call)
+            runCurrent()
+        }
+        assertFalse("played for free instead of folding", c.table.value.human!!.folded)
+        assertNotEquals("advanced past $streetBefore", streetBefore, c.table.value.street)
+        c.stop()
+    }
+
+    @Test
+    fun armedCheckFoldFoldsAndFastFoldsOnceABetComesIn() = runTest {
+        val gate = mutableListOf<CompletableDeferred<Decision>>()
+        var started = 0
+        val brains = brainsOf { _, _ ->
+            agentOf { _, _ ->
+                started++
+                val d = CompletableDeferred<Decision>()
+                gate += d
+                AgentReply(d.await())
+            }
+        }
+        val c = controller(brains = brains, fastFold = true)
+        c.startQuick(config(opponents = 3, seed = 21L))
+        // Find a spot where human is waiting with toCall == 0 and at least 2 bots act before them (e.g. BB preflop).
+        var guard = 0
+        while (guard++ < 200) {
+            runCurrent()
+            val state = c.table.value
+            val pre = state.preAction
+            // Human is BB preflop (bet == bigBlind, toCall == 0) while UTG (seat 1) is thinking,
+            // so seats 2 and 3 still have to act after UTG.
+            if (pre != null && pre.toCall == 0 && state.human?.bet == state.blinds.bigBlind &&
+                state.street == "Pre-flop" && state.seats.firstOrNull { it.thinking }?.seat == 1 &&
+                gate.lastOrNull()?.isActive == true
+            ) break
+            when {
+                state.humanTurn != null -> c.act(if (state.humanTurn.legal.canCheck) Decision.Check else Decision.Call)
+                state.phase == TablePhase.HandOver -> c.next()
+                gate.lastOrNull()?.isActive == true -> gate.last().complete(Decision.Call)
+            }
+        }
+        val pre = c.table.value.preAction
+        assertNotNull("human is BB waiting preflop", pre)
+        assertEquals(0, pre!!.toCall)
+
+        // Arm CHECK/FOLD: waits for UTG LLM to think.
+        c.togglePreAction(PreAction.CheckFold)
+        runCurrent()
+        assertFalse("waits for UTG LLM", c.table.value.human!!.folded)
+        val startedWhenUtgThinking = started
+
+        // UTG raises: now BB cannot check for free, so BB folds immediately and House Bot finishes the hand.
+        gate.last().complete(Decision.RaiseTo(60))
+        runCurrent()
+        assertTrue("folded once the raise landed", c.table.value.human!!.folded)
+        assertEquals("remaining bots played by House Bot, not LLM", startedWhenUtgThinking, started)
+        assertEquals("hand finished immediately via fast fold", TablePhase.HandOver, c.table.value.phase)
+        c.stop()
+    }
+
+    @Test
+    fun earlyFoldWithFastFoldOffFoldsImmediatelyAndLetsBotsFinish() = runTest {
+        val gate = mutableListOf<CompletableDeferred<Decision>>()
+        var started = 0
+        val brains = brainsOf { _, _ ->
+            agentOf { _, _ ->
+                started++
+                val d = CompletableDeferred<Decision>()
+                gate += d
+                AgentReply(d.await())
+            }
+        }
+        val c = controller(brains = brains, fastFold = false)
+        c.startQuick(config(opponents = 3, seed = 21L))
+        var guard = 0
+        while (guard++ < 100) {
+            runCurrent()
+            val state = c.table.value
+            val pre = state.preAction
+            if (pre != null && pre.toCall > 0 && gate.lastOrNull()?.isActive == true) break
+            when {
+                state.humanTurn != null -> c.act(if (state.humanTurn.legal.canCheck) Decision.Check else Decision.Call)
+                state.phase == TablePhase.HandOver -> c.next()
+                gate.lastOrNull()?.isActive == true -> gate.last().complete(Decision.Call)
+            }
+        }
+        val pre = c.table.value.preAction
+        assertNotNull(pre)
+        assertTrue(pre!!.toCall > 0)
+        val startedBeforeFold = started
+
+        c.togglePreAction(PreAction.CheckFold)
+        runCurrent()
+        assertTrue("human folded immediately even with fastFold off", c.table.value.human!!.folded)
+        assertEquals("bots continue playing out with fastFold off", TablePhase.Playing, c.table.value.phase)
+
+        // Bots finish the hand normally via their LLM agents.
+        var steps = 0
+        while (c.table.value.phase == TablePhase.Playing && steps++ < 60) {
+            gate.lastOrNull()?.takeIf { it.isActive }?.complete(Decision.Call)
+            runCurrent()
+        }
+        assertTrue("bots kept using their agents after early fold when fastFold is off", started > startedBeforeFold)
+        assertEquals(TablePhase.HandOver, c.table.value.phase)
+        c.stop()
+    }
+
+    @Test
+    fun earlyFoldInTourRunPreservesChipConservationAndSavesForfeit() = runTest {
+        val gate = mutableListOf<CompletableDeferred<Decision>>()
+        val saver = RunSaver.InMemory()
+        val base = RunState.new(91)
+        val table = com.bradflaugher.pokersi.run.TableSpec.generate(91L, 4, com.bradflaugher.pokersi.run.Risk.HIGH, base.bankroll)
+            .copy(variant = GameVariant.TEXAS_HOLDEM)
+        val start = base.copy(
+            table = table,
+            progress = com.bradflaugher.pokersi.run.TableProgress(List(table.opponents.size + 1) { base.bankroll }, handsPlayed = 0),
+        )
+        val c = controller(brains = gatedBrains(gate), saver = saver, fastFold = true)
+        c.startRun(start)
+        c.beginTable()
+        var guard = 0
+        while (guard++ < 150) {
+            runCurrent()
+            val state = c.table.value
+            val pre = state.preAction
+            if (pre != null && pre.toCall > 0 && gate.lastOrNull()?.isActive == true) break
+            when {
+                state.humanTurn != null -> c.act(if (state.humanTurn.legal.canCheck) Decision.Check else Decision.Call)
+                state.phase == TablePhase.HandOver -> c.next()
+                gate.lastOrNull()?.isActive == true -> gate.last().complete(Decision.Call)
+            }
+        }
+        val beforeTotal = start.progress.chips.sum()
+        val pre = c.table.value.preAction
+        assertNotNull("reached waiting state facing a bet in tour mode", pre)
+        assertTrue(pre!!.toCall > 0)
+
+        c.togglePreAction(PreAction.CheckFold)
+        runCurrent()
+        assertTrue("folded immediately in tour mode", c.table.value.human!!.folded)
+        assertEquals("hand finished immediately via fast fold", TablePhase.HandOver, c.table.value.phase)
+        val saved = saver.saved!!
+        assertEquals("tour chips conserved after early fold", beforeTotal, saved.progress.chips.sum())
+        c.stop()
+    }
+
+    @Test
+    fun earlyFoldDuringGreetingHoldCancelsGreetingAndFastFolds() = runTest {
+        val slowGreeting = Pacing(dealMs = 700, streetMs = 500, actionMs = 350, thinkMinMs = 450, runOutMs = 750, chatterHoldMs = 2500)
+        var botCalls = 0
+        val brains = brainsOf { _, _ ->
+            agentOf { ctx, _ ->
+                botCalls++
+                AgentReply(if (ctx.legal.canCheck) Decision.Check else Decision.Call)
+            }
+        }
+        // Seed 21L with 3 opponents starts with human NOT first to act and facing the big blind.
+        val c = controller(brains = brains, pacing = slowGreeting, fastFold = true)
+        c.startQuick(config(opponents = 3, seed = 21L))
+        runCurrent()
+        val pre = c.table.value.preAction
+        assertNotNull("pre-action bar is already visible during opening greeting hold", pre)
+        assertTrue("facing a bet during greeting hold", pre!!.toCall > 0)
+
+        // Tap FOLD right during the greeting hold (before any bot even starts thinking).
+        c.togglePreAction(PreAction.CheckFold)
+        runCurrent()
+        assertTrue("folded immediately during greeting hold", c.table.value.human!!.folded)
+        assertEquals("hand finished immediately without waiting out greeting hold", TablePhase.HandOver, c.table.value.phase)
+        assertEquals("no LLM calls made", 0, botCalls)
+        c.stop()
+    }
+
+    @Test
     fun allInShoves() = runTest {
         val (c, gate) = waitingTable()
         c.togglePreAction(PreAction.AllIn)

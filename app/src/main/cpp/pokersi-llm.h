@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ggml-backend.h"
@@ -88,28 +89,59 @@ inline common_chat_templates_ptr init_templates(llama_model *model) {
 
 /** [path] is a filesystem path or "fd:N". Returns null on failure. */
 inline Engine *load(const std::string &path, int n_threads, int n_ctx) {
-    llama_model_params mparams = llama_model_default_params();
-    mparams.load_mode = LLAMA_LOAD_MODE_MMAP;  // also works for "fd:N" in the android fork
-    llama_model *model = llama_model_load_from_file(path.c_str(), mparams);
-    if (model == nullptr) {
-        POKERSI_LOGE("could not load model %s", path.c_str());
-        return nullptr;
-    }
     const int n_threads_batch = std::max(1, n_threads);
     // Single-token decode is memory-bandwidth bound on mobile: 2 persistent
     // threads stay on the fastest big/prime cores, avoid dragging in throttled
     // little cores, and cut barrier contention and heat in half.
     const int n_threads_gen = std::max(1, std::min(n_threads_batch, 2));
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = static_cast<uint32_t>(n_ctx);
-    cparams.n_batch = static_cast<uint32_t>(std::min(n_ctx, 1024));
-    cparams.n_ubatch = 512;
-    cparams.n_threads = n_threads_gen;
-    cparams.n_threads_batch = n_threads_batch;
-    llama_context *ctx = llama_init_from_model(model, cparams);
-    if (ctx == nullptr) {
-        POKERSI_LOGE("could not create a context for %s", path.c_str());
-        llama_model_free(model);
+
+    auto try_load = [&](bool use_extra_bufts) -> std::pair<llama_model *, llama_context *> {
+        llama_model_params mparams = llama_model_default_params();
+        mparams.load_mode = LLAMA_LOAD_MODE_MMAP;  // also works for "fd:N" in the android fork
+        mparams.n_gpu_layers = 0;
+        mparams.use_extra_bufts = use_extra_bufts;
+#ifdef __ANDROID__
+        // Pin explicitly to the CPU backend so dynamic backend discovery never
+        // probes or reserves non-CPU buffers on Android devices.
+        ggml_backend_dev_t cpu_devices[2] = {ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), nullptr};
+        if (cpu_devices[0] != nullptr) {
+            mparams.devices = cpu_devices;
+        }
+#endif
+        llama_model *m = llama_model_load_from_file(path.c_str(), mparams);
+        if (m == nullptr) return {nullptr, nullptr};
+
+        const int n_ctx_train = llama_model_n_ctx_train(m);
+        const int effective_ctx = (n_ctx_train > 0)
+            ? std::min(std::max(n_ctx, 1), n_ctx_train)
+            : std::max(n_ctx, 1);
+        llama_context_params cparams = llama_context_default_params();
+        cparams.n_ctx = static_cast<uint32_t>(effective_ctx);
+        cparams.n_batch = static_cast<uint32_t>(std::min(effective_ctx, 1024));
+        cparams.n_ubatch = static_cast<uint32_t>(std::min<uint32_t>(cparams.n_batch, 512));
+        cparams.n_threads = n_threads_gen;
+        cparams.n_threads_batch = n_threads_batch;
+        llama_context *c = llama_init_from_model(m, cparams);
+        if (c == nullptr) {
+            llama_model_free(m);
+            return {nullptr, nullptr};
+        }
+        return {m, c};
+    };
+
+    bool used_repack = true;
+    std::pair<llama_model *, llama_context *> loaded = try_load(true);
+    if (loaded.first == nullptr || loaded.second == nullptr) {
+        // Extra buffer repacking copies quantized weights into anonymous heap RAM;
+        // if memory is tight, retry once with pure mmap.
+        POKERSI_LOGW("load with extra buffers failed for %s; retrying with mmap only", path.c_str());
+        used_repack = false;
+        loaded = try_load(false);
+    }
+    llama_model *model = loaded.first;
+    llama_context *ctx = loaded.second;
+    if (model == nullptr || ctx == nullptr) {
+        POKERSI_LOGE("could not load model/context for %s", path.c_str());
         return nullptr;
     }
     auto *engine = new Engine();
@@ -156,7 +188,8 @@ inline Engine *load(const std::string &path, int n_threads, int n_ctx) {
     // graph nodes and llama_decode then returns an error.
     llama_set_abort_callback(
         ctx, [](void *data) { return static_cast<Engine *>(data)->cancelled.load(); }, engine);
-    POKERSI_LOGI("loaded %s (threads: gen=%d, batch=%d, poll=0)", path.c_str(), n_threads_gen, n_threads_batch);
+    POKERSI_LOGI("loaded %s (ctx=%u, threads: gen=%d, batch=%d, poll=0, repack=%d)",
+                 path.c_str(), llama_n_ctx(ctx), n_threads_gen, n_threads_batch, used_repack ? 1 : 0);
     return engine;
 }
 
@@ -184,7 +217,7 @@ inline void free_engine(Engine *engine) {
 }
 
 inline std::string describe(Engine *engine) {
-    if (engine == nullptr) return {};
+    if (engine == nullptr || engine->model == nullptr) return {};
     char buf[256];
     llama_model_desc(engine->model, buf, sizeof(buf));
     return buf;
@@ -233,7 +266,15 @@ inline llama_token sample(llama_context *ctx, llama_sampler *chain, llama_sample
                           const std::atomic<bool> *cancelled = nullptr) {
     if (cancelled && cancelled->load()) return LLAMA_TOKEN_NULL;
     const float *logits = llama_get_logits_ith(ctx, -1);
-    const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
+    if (logits == nullptr) return LLAMA_TOKEN_NULL;
+    const llama_vocab *vocab = llama_model_get_vocab(llama_get_model(ctx));
+    if (vocab == nullptr) return LLAMA_TOKEN_NULL;
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+    if (n_vocab <= 0) return LLAMA_TOKEN_NULL;
+    auto pick_selected = [](const llama_token_data_array &arr) -> llama_token {
+        if (arr.selected < 0 || static_cast<size_t>(arr.selected) >= arr.size) return LLAMA_TOKEN_NULL;
+        return arr.data[arr.selected].id;
+    };
     auto fill = [&]() {
         cur.resize(n_vocab);
         for (llama_token id = 0; id < n_vocab; id++) cur[id] = llama_token_data{id, logits[id], 0.0f};
@@ -241,7 +282,8 @@ inline llama_token sample(llama_context *ctx, llama_sampler *chain, llama_sample
     fill();
     llama_token_data_array cur_p = {cur.data(), cur.size(), -1, false};
     llama_sampler_apply(chain, &cur_p);
-    llama_token token = cur_p.data[cur_p.selected].id;
+    llama_token token = pick_selected(cur_p);
+    if (token == LLAMA_TOKEN_NULL) return LLAMA_TOKEN_NULL;
     if (grammar != nullptr) {
         llama_token_data single = {token, 1.0f, 0.0f};
         llama_token_data_array single_p = {&single, 1, -1, false};
@@ -273,7 +315,8 @@ inline llama_token sample(llama_context *ctx, llama_sampler *chain, llama_sample
                 if (valid > 0) {
                     llama_token_data_array valid_p = {cur.data() + prev_k, valid, -1, false};
                     llama_sampler_apply(chain, &valid_p);
-                    token = valid_p.data[valid_p.selected].id;
+                    token = pick_selected(valid_p);
+                    if (token == LLAMA_TOKEN_NULL) return LLAMA_TOKEN_NULL;
                     picked = true;
                     break;
                 }
@@ -282,12 +325,18 @@ inline llama_token sample(llama_context *ctx, llama_sampler *chain, llama_sample
             if (!picked) {
                 if (cancelled && cancelled->load()) return LLAMA_TOKEN_NULL;
                 const size_t rem = static_cast<size_t>(n_vocab) - prev_k;
-                if (rem > 0) {
-                    llama_token_data_array rem_p = {cur.data() + prev_k, rem, -1, false};
-                    llama_sampler_apply(grammar, &rem_p);
-                    llama_sampler_apply(chain, &rem_p);
-                    token = rem_p.data[rem_p.selected].id;
+                if (rem == 0) return LLAMA_TOKEN_NULL;
+                llama_token_data_array rem_p = {cur.data() + prev_k, rem, -1, false};
+                llama_sampler_apply(grammar, &rem_p);
+                size_t valid = 0;
+                for (size_t i = 0; i < rem; i++) {
+                    if (!std::isinf(cur[prev_k + i].logit)) cur[prev_k + valid++] = cur[prev_k + i];
                 }
+                if (valid == 0) return LLAMA_TOKEN_NULL;
+                llama_token_data_array valid_p = {cur.data() + prev_k, valid, -1, false};
+                llama_sampler_apply(chain, &valid_p);
+                token = pick_selected(valid_p);
+                if (token == LLAMA_TOKEN_NULL) return LLAMA_TOKEN_NULL;
             }
         }
         if (cancelled && cancelled->load()) return LLAMA_TOKEN_NULL;
@@ -309,10 +358,11 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
     GenerateStats local_stats;
     if (stats == nullptr) stats = &local_stats;
     *stats = {};
-    if (engine == nullptr) return {};
+    if (engine == nullptr || engine->model == nullptr || engine->ctx == nullptr) return {};
     engine->cancelled.store(false);
 
     const llama_vocab *vocab = llama_model_get_vocab(engine->model);
+    if (vocab == nullptr) return {};
     std::string prompt = apply_template(engine, messages);
     std::vector<llama_token> tokens = common_tokenize(vocab, prompt, /*add_special*/ true, /*parse_special*/ true);
 
@@ -360,22 +410,36 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
     stats->prompt_cached = static_cast<int>(common);
 
     int64_t start = ggml_time_us();
-    const int n_batch = static_cast<int>(llama_n_batch(engine->ctx));
-    for (size_t pos = common; pos < tokens.size(); pos += n_batch) {
-        int n = std::min(n_batch, static_cast<int>(tokens.size() - pos));
-        llama_batch batch = llama_batch_get_one(tokens.data() + pos, n);
-        if (llama_decode(engine->ctx, batch) != 0) {
-            if (!engine->cancelled.load()) POKERSI_LOGE("prompt decode failed");
-            llama_memory_clear(mem, true);
-            engine->cached_tokens.clear();
-            return {};
+    auto decode_prompt = [&](size_t start_pos) -> int {
+        const int n_batch = std::max(1, static_cast<int>(llama_n_batch(engine->ctx)));
+        for (size_t pos = start_pos; pos < tokens.size(); pos += static_cast<size_t>(n_batch)) {
+            int n = std::min(n_batch, static_cast<int>(tokens.size() - pos));
+            llama_batch batch = llama_batch_get_one(tokens.data() + pos, n);
+            int rc = llama_decode(engine->ctx, batch);
+            if (rc != 0) return rc;
+            engine->cached_tokens.insert(engine->cached_tokens.end(), tokens.begin() + pos, tokens.begin() + pos + n);
+            if (engine->cancelled.load()) return 1;
         }
-        engine->cached_tokens.insert(engine->cached_tokens.end(), tokens.begin() + pos, tokens.begin() + pos + n);
-        if (engine->cancelled.load()) {
-            llama_memory_clear(mem, true);
-            engine->cached_tokens.clear();
-            return {};
-        }
+        return 0;
+    };
+
+    int prompt_rc = decode_prompt(common);
+    if (prompt_rc != 0 && common > 0 && !engine->cancelled.load()) {
+        // Hybrid/SWA architectures can accept seq_rm yet fail on the next decode.
+        // Fall back once to a clean KV cache so generation recovers transparently.
+        POKERSI_LOGW("prompt decode failed with cached prefix (rc=%d, cached=%zu); retrying with clean KV cache",
+                     prompt_rc, common);
+        llama_memory_clear(mem, true);
+        engine->cached_tokens.clear();
+        common = 0;
+        stats->prompt_cached = 0;
+        prompt_rc = decode_prompt(0);
+    }
+    if (prompt_rc != 0 || engine->cancelled.load()) {
+        if (!engine->cancelled.load()) POKERSI_LOGE("prompt decode failed (rc=%d)", prompt_rc);
+        llama_memory_clear(mem, true);
+        engine->cached_tokens.clear();
+        return {};
     }
     stats->prompt_ms = ms_since(start);
 
@@ -394,6 +458,7 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
     llama_sampler *grammar_sampler = grammar_owner.get();
     std::unique_ptr<llama_sampler, SamplerDeleter> chain_owner(llama_sampler_chain_init(llama_sampler_chain_default_params()));
     llama_sampler *chain = chain_owner.get();
+    if (chain == nullptr) return {};
     llama_sampler_chain_add(chain, llama_sampler_init_top_k(40));
     llama_sampler_chain_add(chain, llama_sampler_init_top_p(0.95f, 1));
     llama_sampler_chain_add(chain, llama_sampler_init_temp(temperature));
@@ -426,9 +491,12 @@ inline std::string generate(Engine *engine, const std::vector<common_chat_msg> &
             }
         }
 
+        if (static_cast<int>(engine->cached_tokens.size()) >= n_ctx) break;
+
         llama_batch batch = llama_batch_get_one(&token, 1);
-        if (llama_decode(engine->ctx, batch) != 0) {
-            if (!engine->cancelled.load()) POKERSI_LOGE("decode failed after %d tokens", i);
+        int rc = llama_decode(engine->ctx, batch);
+        if (rc != 0 || engine->cancelled.load()) {
+            if (!engine->cancelled.load()) POKERSI_LOGE("decode failed after %d tokens (rc=%d)", i, rc);
             llama_memory_clear(mem, true);
             engine->cached_tokens.clear();
             break;

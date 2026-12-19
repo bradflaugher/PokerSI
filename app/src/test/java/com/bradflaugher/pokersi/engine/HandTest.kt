@@ -345,4 +345,55 @@ class HandTest {
         assertTrue(hand.holeCards(1).isEmpty())
         assertTrue(hand.snapshot().seats[1].sittingOut)
     }
+
+    @Test
+    fun earlyFoldWorksForSmallBlindPreflopAndRefusesFreeCheck() {
+        // 4-handed: button 0, SB 1 (5), BB 2 (10), UTG 3 to act.
+        val hand = Hand(GameVariant.TEXAS_HOLDEM, seats(100, 100, 100, 100), button = 0, stakes = Stakes(5, 10), seed = 16)
+        assertEquals(3, hand.toAct)
+        // BB can check for free: early fold must be refused.
+        assertFalse(hand.foldEarly(2))
+        assertFalse(hand.snapshot().seats[2].folded)
+        // Current actor uses apply(), not foldEarly().
+        assertFalse(hand.foldEarly(3))
+        // SB faces 5 to call: early fold succeeds immediately while UTG stays to act.
+        assertTrue(hand.foldEarly(1))
+        assertTrue(hand.snapshot().seats[1].folded)
+        assertFalse(hand.foldEarly(1)) // already folded
+        assertEquals(3, hand.toAct)
+        // UTG folds, button folds -> BB wins without waiting on SB.
+        hand.act(3, Decision.Fold)
+        hand.act(0, Decision.Fold)
+        assertTrue(hand.isFinished)
+        assertEquals(listOf(100, 95, 105, 100), hand.result!!.finalChips)
+        assertEquals(400, hand.result!!.finalChips.sum())
+    }
+
+    @Test
+    fun earlyFoldSettlesWhenRemainingOpponentIsAllIn() {
+        // Button 0 (10 chips), SB 1 (100, posts 5), BB 2 (100, posts 10).
+        // Button shoves 10 (matching BB, all-in). SB is to act? No: after button shoves 10,
+        // SB calls or folds; instead make 4-handed where UTG (seat 3) shoves 10, button (0) folds,
+        // SB (1) faces 5 while BB (2) is live: after UTG shoves 10, toAct is 0 (BTN).
+        // Actually make seat 0 (BTN) have 10 chips, seat 1 (SB) 100, seat 2 (BB) 100:
+        // Seat 0 shoves 10 -> toAct is 1 (SB). If instead seat 3 (UTG) has 10 and shoves 10,
+        // seat 0 (BTN) folds, seat 1 (SB) has 100, seat 2 (BB) has 100: toAct is 1.
+        // To have BB be toAct while SB folds early: 4-handed where seat 1 (SB) is all-in? No,
+        // seat 0 (BTN) raises to 10 (all-in), seat 1 (SB) folds? Then toAct is 2 (BB) with no othersCanBet.
+        // Instead: seat 2 (BB) posts 10, seat 3 (UTG) has 10 and shoves 10, seat 0 (BTN) faces 10
+        // and calls foldEarly(0) while seat 1 (SB) is to act — wait, seat 0 IS toAct before acting.
+        // Seat 3 (UTG) has 10 and shoves 10, seat 0 (BTN) is toAct, seat 1 (SB, 5 in) calls foldEarly(1)
+        // while seat 0 (BTN) is toAct, then seat 0 folds -> BB has no othersCanBet so showdown runs out!
+        val hand = Hand(GameVariant.TEXAS_HOLDEM, seats(100, 100, 100, 10), button = 0, stakes = Stakes(5, 10), seed = 17)
+        assertEquals(3, hand.toAct)
+        hand.act(3, Decision.AllIn) // UTG all-in for 10
+        assertEquals(0, hand.toAct)
+        assertTrue(hand.foldEarly(1)) // SB folds early while BTN is to act
+        assertTrue(hand.snapshot().seats[1].folded)
+        assertEquals(0, hand.toAct)
+        hand.act(0, Decision.Fold) // BTN folds; only all-in UTG and BB remain -> runs out to showdown
+        assertTrue(hand.isFinished)
+        assertTrue(hand.result!!.showdown)
+        assertEquals(310, hand.result!!.finalChips.sum())
+    }
 }

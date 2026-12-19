@@ -198,6 +198,33 @@ class Hand(
         if (discardRound) applyDiscard(seat, (d as Decision.Discard).indices) else applyBet(seat, d)
     }
 
+    /**
+     * Folds [seat] out of turn when they already face a bet ([LegalActions.canFold],
+     * never for free). Returns false when not allowed (already folded/all-in,
+     * discard round, their turn, or checking is free).
+     */
+    fun foldEarly(seat: Int): Boolean {
+        if (isFinished || discardRound || seat !in seats.indices || seat == _toAct) return false
+        val s = seats[seat]
+        if (!s.canBet || !legalActions(seat).canFold) return false
+        s.folded = true
+        s.acted = true
+        s.actedAtRaise = fullRaiseCount
+        s.lastAction = "Fold"
+        _events += HandEvent.Action(seat, ActionKind.FOLD, 0, s.bet, false, "${s.name} folds")
+        val live = seats.indices.filter { seats[it].live }
+        if (live.size == 1) {
+            awardToLastStanding(live.single())
+        } else {
+            val current = _toAct
+            if (current != null && !needsAction(current)) {
+                _toAct = nextNeedingAction((current + 1) % n)
+                if (_toAct == null) endRound()
+            }
+        }
+        return true
+    }
+
     /** Posts [say] as table talk from [seat] (e.g. asynchronous talk while the human thinks). */
     fun recordChat(seat: Int, say: String) {
         if (seat !in seats.indices) return
