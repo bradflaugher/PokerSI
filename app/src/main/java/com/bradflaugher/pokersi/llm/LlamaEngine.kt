@@ -236,8 +236,12 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
             recovery.markForeground(now)
             return
         }
-        val target = activeModel ?: return
-        val reason = recovery.onForeground(now, hasLoadedHandle = handle != 0L, hasExpectedModel = true) ?: return
+        val target = activeModel
+        val reason = recovery.onForeground(now, hasLoadedHandle = handle != 0L, hasExpectedModel = target != null) ?: return
+        if (target == null) {
+            recovery.onRecoveryAborted()
+            return
+        }
         startRecoveryReload(target, reason)
     }
 
@@ -271,7 +275,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
                     recovery.onRecoveryAborted()
                     return@launch
                 }
-                if (loadOnThread(current, rememberOnSuccess = false) == LoadOutcome.PermanentFailure) {
+                if (loadOnThread(current) == LoadOutcome.PermanentFailure) {
                     activeModel = null
                 }
             } finally {
@@ -313,7 +317,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
     }
 
     /** On [dispatcher] only. */
-    private fun loadOnThread(model: LocalModel, rememberOnSuccess: Boolean = true): LoadOutcome {
+    private fun loadOnThread(model: LocalModel): LoadOutcome {
         recovery.onLoadStarted()
         if (!ensureInitializedOnThread()) {
             recovery.onLoadFinished(false)
@@ -368,7 +372,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
         } else {
             synchronized(handleLock) { handle = h }
             activeModel = model
-            if (rememberOnSuccess) remember(model)
+            remember(model)
             setState(EngineState.Ready(model.id, model.name, LlamaNative.describe(h)))
             recovery.onLoadFinished(true)
             LoadOutcome.Loaded
@@ -445,10 +449,12 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
                     keepGoing
                 }
                 val wasCancelled = synchronized(handleLock) { cancelledGenId == genId }
-                if (result.isNotEmpty() || stoppedEarly) {
-                    recovery.onGenerationSuccess()
-                } else if (job.isActive && !wasCancelled) {
-                    maybeRecover(EngineRecovery.FailureKind.EMPTY_REPLY)
+                if (job.isActive && !wasCancelled) {
+                    if (result.isNotEmpty() || stoppedEarly) {
+                        recovery.onGenerationSuccess()
+                    } else {
+                        maybeRecover(EngineRecovery.FailureKind.EMPTY_REPLY)
+                    }
                 }
                 result
             } finally {

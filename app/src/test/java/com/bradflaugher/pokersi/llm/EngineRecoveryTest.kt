@@ -24,6 +24,21 @@ class EngineRecoveryTest {
     }
 
     @Test
+    fun foregroundWithNoModelUpdatesStateSoLaterBriefDipDoesNotSpuriouslyReload() {
+        val r = EngineRecovery(backgroundReloadMs = 60_000L, recoveryCooldownMs = 15_000L)
+        // Return from SAF picker before any model is loaded.
+        r.onBackground(nowMs = 1_000L)
+        assertNull(r.onForeground(nowMs = 5_000L, hasLoadedHandle = false, hasExpectedModel = false))
+        assertTrue(r.isInForeground())
+
+        // User loads a model, plays for 2 minutes, briefly backgrounds for 5s, and returns.
+        r.onLoadStarted()
+        r.onLoadFinished(success = true)
+        r.onBackground(nowMs = 125_000L)
+        assertNull(r.onForeground(nowMs = 130_000L, hasLoadedHandle = true, hasExpectedModel = true))
+    }
+
+    @Test
     fun longBackgroundIdleTriggersProactiveReloadOnForeground() {
         val r = EngineRecovery(backgroundReloadMs = 60_000L, recoveryCooldownMs = 15_000L)
         r.onBackground(nowMs = 10_000L)
