@@ -9,6 +9,12 @@ interface LlmBackend {
     val isReady: Boolean
 
     /**
+     * True when a model is ready to [generate]; if a model load or recovery
+     * reload is currently in flight, waits up to [maxWaitMs] for it to settle.
+     */
+    suspend fun awaitReady(maxWaitMs: Long = 6_000L): Boolean = isReady
+
+    /**
      * Generates a reply to [messages], constrained by [grammar] (GBNF, or
      * null for free text). [onText] gets the whole reply so far after each
      * token and returns false to stop early. Throws

@@ -274,6 +274,7 @@ class GameController(
     /** Holds (or releases, with [on] false) the table for [reason]. Bots wait at their next step. */
     fun setPaused(reason: PauseReason, on: Boolean) {
         pauses.update { if (on) it + reason else it - reason }
+        if (on && reason == PauseReason.Background) cancelIdleTalk()
     }
 
     // ---------------------------------------------------------------- quick game

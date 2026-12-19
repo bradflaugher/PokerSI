@@ -2,31 +2,40 @@ package com.bradflaugher.pokersi.llm
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.edit
 import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import com.bradflaugher.pokersi.debug.AiLog
 import com.bradflaugher.pokersi.debug.AiLogKind
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /** What the engine is doing, for the UI. */
@@ -100,6 +109,33 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
      */
     val starting: StateFlow<Boolean> = _starting.asStateFlow()
 
+    /** True while an automatic foreground or post-error reload is queued or running. */
+    private val _recovering = MutableStateFlow(false)
+
+    /** Lifecycle and error-driven reload policy (uses elapsedRealtime so Doze sleep counts). */
+    private val recovery = EngineRecovery()
+    private fun clockMs(): Long = SystemClock.elapsedRealtime()
+
+    /** Model expected to be loaded in this session (cleared only by explicit [unload] or permanent failure). */
+    @Volatile private var activeModel: LocalModel? = null
+
+    private enum class LoadOutcome { Loaded, TransientFailure, PermanentFailure }
+
+    private val memoryCallbacks = object : ComponentCallbacks2 {
+        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+        override fun onTrimMemory(level: Int) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                releaseForBackgroundMemory("memory trim $level")
+            }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() {
+            releaseForBackgroundMemory("low memory")
+        }
+    }
+
     /** Sets [state] and notes the change in the debug console. */
     private fun setState(next: EngineState) {
         _state.value = next
@@ -123,6 +159,8 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
     private val nextGenId = AtomicLong(0L)
     /** ID of the generation currently executing inside native code, or 0 when idle. Guarded by [handleLock]. */
     private var activeGenId = 0L
+    /** ID of the most recent generation for which [cancelGeneration] signalled native cancel. Guarded by [handleLock]. */
+    private var cancelledGenId = 0L
     private var descriptor: ParcelFileDescriptor? = null
 
     /** True once the native library check has run. Read/written on [dispatcher] only. */
@@ -131,12 +169,22 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
     /** True once the native library is known to be loaded. Read on [dispatcher]. */
     private var available = false
 
-    override val isReady: Boolean get() = state.value is EngineState.Ready
+    override val isReady: Boolean get() = state.value is EngineState.Ready && handle != 0L && !_recovering.value
+
+    override suspend fun awaitReady(maxWaitMs: Long): Boolean {
+        if (isReady) return true
+        if (!_recovering.value && state.value !is EngineState.Loading) return false
+        withTimeoutOrNull(maxWaitMs) {
+            combine(state, _recovering) { s, rec -> !rec && s !is EngineState.Loading }.first { it }
+        }
+        return isReady
+    }
 
     /** Threads for inference: the big cores, roughly. */
     private val threads: Int = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 4)
 
     init {
+        app.registerComponentCallbacks(memoryCallbacks)
         scope.launch(dispatcher) {
             // Native init and the remembered model load start at once, behind the boot screen
             // (which waits a moment for [starting] to clear), at background priority so the
@@ -151,6 +199,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
                 if (crashed != null) {
                     // The last load never finished: the process died in it (out of memory,
                     // or a file llama.cpp chokes on). Don't crash again on every start.
+                    activeModel = null
                     forget()
                     setState(EngineState.Failed(
                         "$crashed didn't finish loading last time (the phone may have run out of memory), so it wasn't loaded again.",
@@ -158,10 +207,80 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
                     return@launch
                 }
                 val remembered = rememberedModel() ?: return@launch
-                if (!loadOnThread(remembered)) forget()
+                activeModel = remembered
+                if (loadOnThread(remembered) == LoadOutcome.PermanentFailure) {
+                    activeModel = null
+                    forget()
+                }
             } finally {
                 current.priority = prevPriority
                 _starting.value = false
+            }
+        }
+    }
+
+    /** Called when the app leaves the foreground: stops active work and starts the background timer. */
+    fun onBackground() {
+        recovery.onBackground(clockMs())
+        cancelGeneration()
+    }
+
+    /**
+     * Called when the app returns to the foreground: proactively reloads the model if it was
+     * released under memory pressure, left unloaded after an error, or sat idle in the background
+     * long enough for Android to evict mmap pages or throttle the worker threadpool.
+     */
+    fun onForeground() {
+        val now = clockMs()
+        if (_starting.value) {
+            recovery.markForeground(now)
+            return
+        }
+        val target = activeModel
+        val reason = recovery.onForeground(now, hasLoadedHandle = handle != 0L, hasExpectedModel = target != null) ?: return
+        if (target == null) {
+            recovery.onRecoveryAborted()
+            return
+        }
+        startRecoveryReload(target, reason)
+    }
+
+    private fun releaseForBackgroundMemory(detail: String) {
+        if (activeModel == null || handle == 0L) return
+        if (!recovery.onBackgroundMemoryTrim()) return
+        cancelGeneration()
+        scope.launch(dispatcher) {
+            if (recovery.isInForeground() || activeModel == null || handle == 0L) return@launch
+            AiLog.note(AiLogKind.ENGINE, ENGINE, "releasing model in background ($detail)")
+            freeCurrent()
+            if (available) setState(EngineState.NoModel)
+        }
+    }
+
+    private fun maybeRecover(kind: EngineRecovery.FailureKind) {
+        val target = activeModel ?: return
+        val reason = recovery.onGenerationFailure(clockMs(), kind, hasExpectedModel = true) ?: return
+        startRecoveryReload(target, reason)
+    }
+
+    private fun startRecoveryReload(target: LocalModel, reason: String) {
+        _recovering.value = true
+        AiLog.note(AiLogKind.ENGINE, ENGINE, "reloading ${target.name} ($reason)")
+        cancelGeneration()
+        scope.launch(dispatcher) {
+            try {
+                // Respect an explicit unload() or model switch that happened while this reload was queued.
+                val current = activeModel
+                if (current == null || current.id != target.id) {
+                    recovery.onRecoveryAborted()
+                    return@launch
+                }
+                if (loadOnThread(current) == LoadOutcome.PermanentFailure) {
+                    activeModel = null
+                }
+            } finally {
+                if (recovery.isRecovering()) recovery.onRecoveryAborted()
+                _recovering.value = false
             }
         }
     }
@@ -186,14 +305,28 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
      */
     suspend fun load(model: LocalModel): Boolean {
         if (model.location == null) return false
+        activeModel = model
         cancelGeneration()
-        return withContext(dispatcher) { loadOnThread(model) }
+        return withContext(dispatcher) {
+            val outcome = loadOnThread(model)
+            if (outcome == LoadOutcome.PermanentFailure && activeModel?.id == model.id) {
+                activeModel = null
+            }
+            outcome == LoadOutcome.Loaded
+        }
     }
 
     /** On [dispatcher] only. */
-    private fun loadOnThread(model: LocalModel): Boolean {
-        if (!ensureInitializedOnThread()) return false
-        val location = model.location ?: return false
+    private fun loadOnThread(model: LocalModel): LoadOutcome {
+        recovery.onLoadStarted()
+        if (!ensureInitializedOnThread()) {
+            recovery.onLoadFinished(false)
+            return LoadOutcome.PermanentFailure
+        }
+        val location = model.location ?: run {
+            recovery.onLoadFinished(false)
+            return LoadOutcome.PermanentFailure
+        }
         freeCurrent()
         setState(EngineState.Loading(model.id, model.name))
         val (path, size) = try {
@@ -213,14 +346,16 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
             Log.w(TAG, "open failed", e)
             closeDescriptor()
             setState(EngineState.Failed("Can't open ${model.name}: ${e.message}"))
-            return false
+            recovery.onLoadFinished(false)
+            return LoadOutcome.PermanentFailure
         }
         val memory = ActivityManager.MemoryInfo()
         app.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
         MemoryCheck.problem(model.name, size, memory.totalMem, memory.availMem)?.let { why ->
             closeDescriptor()
             setState(EngineState.Failed(why))
-            return false
+            recovery.onLoadFinished(false)
+            return LoadOutcome.TransientFailure
         }
         // Marks the load in progress until it returns (see init).
         prefs.edit(commit = true) { putString(KEY_LOADING, model.name) }
@@ -232,17 +367,23 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
         return if (h == 0L) {
             closeDescriptor()
             setState(EngineState.Failed("${model.name} didn't load. The file may be damaged or too big for this phone."))
-            false
+            recovery.onLoadFinished(false)
+            LoadOutcome.PermanentFailure
         } else {
             synchronized(handleLock) { handle = h }
+            activeModel = model
             remember(model)
             setState(EngineState.Ready(model.id, model.name, LlamaNative.describe(h)))
-            true
+            recovery.onLoadFinished(true)
+            LoadOutcome.Loaded
         }
     }
 
     /** Unloads the model and forgets it, so it isn't loaded on the next start. */
     suspend fun unload() {
+        activeModel = null
+        recovery.onExplicitUnload()
+        _recovering.value = false
         cancelGeneration()
         withContext(dispatcher) {
             freeCurrent()
@@ -267,8 +408,9 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
         seed: Int,
         timeoutMs: Long,
         onText: (String) -> Boolean,
-    ): String = withTimeout(timeoutMs) {
+    ): String {
         val genId = nextGenId.incrementAndGet()
+        val tokensEmitted = AtomicInteger(0)
         // The native call runs as its own job on the single inference thread, so a
         // timeout or cancellation returns to the caller at once instead of waiting
         // for native to unwind. Cancellation is scoped to [genId] under [handleLock],
@@ -279,13 +421,18 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
             job.ensureActive()
             val h = synchronized(handleLock) {
                 if (!job.isActive) throw CancellationException()
-                val current = handle.takeIf { it != 0L } ?: throw NoModelException()
-                activeGenId = genId
+                val current = handle
+                if (current != 0L) activeGenId = genId
                 current
             }
+            if (h == 0L) {
+                maybeRecover(EngineRecovery.FailureKind.HANDLE_MISSING)
+                throw NoModelException()
+            }
+            var stoppedEarly = false
             try {
                 val text = StringBuilder()
-                LlamaNative.generate(
+                val result = LlamaNative.generate(
                     h,
                     messages.map { it.role }.toTypedArray(),
                     messages.map { it.content }.toTypedArray(),
@@ -294,22 +441,63 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
                     temperature,
                     seed,
                 ) { piece ->
+                    tokensEmitted.incrementAndGet()
                     text.append(piece)
                     // Checked every token: a cancel that raced the native flag reset still stops it.
-                    job.isActive && onText(text.toString())
+                    val keepGoing = job.isActive && onText(text.toString())
+                    if (!keepGoing && job.isActive) stoppedEarly = true
+                    keepGoing
                 }
+                val wasCancelled = synchronized(handleLock) { cancelledGenId == genId }
+                if (job.isActive && !wasCancelled) {
+                    if (result.isNotEmpty() || stoppedEarly) {
+                        recovery.onGenerationSuccess()
+                    } else {
+                        maybeRecover(EngineRecovery.FailureKind.EMPTY_REPLY)
+                    }
+                }
+                result
             } finally {
                 synchronized(handleLock) {
                     if (activeGenId == genId) activeGenId = 0L
                 }
             }
         }
-        try {
-            work.await()
+        return try {
+            withTimeout(timeoutMs) { work.await() }
+        } catch (e: TimeoutCancellationException) {
+            work.cancel()
+            cancelGeneration(genId)
+            scheduleCancelRetry(genId)
+            val kind = if (tokensEmitted.get() == 0) {
+                EngineRecovery.FailureKind.TIMEOUT_NO_TOKENS
+            } else {
+                EngineRecovery.FailureKind.TIMEOUT_PARTIAL
+            }
+            maybeRecover(kind)
+            throw e
         } catch (e: CancellationException) {
             work.cancel()
             cancelGeneration(genId)
+            scheduleCancelRetry(genId)
             throw e
+        } catch (e: NoModelException) {
+            throw e
+        } catch (e: Exception) {
+            maybeRecover(EngineRecovery.FailureKind.NATIVE_ERROR)
+            throw e
+        }
+    }
+
+    /**
+     * Re-signals native cancel once after a brief beat if [genId] is still running,
+     * closing the narrow window where an initial cancel arrives just before C++ resets
+     * `engine->cancelled` at the top of `pokersi::generate`.
+     */
+    private fun scheduleCancelRetry(genId: Long) {
+        scope.launch {
+            delay(50L)
+            cancelGeneration(genId)
         }
     }
 
@@ -317,6 +505,7 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
     private fun cancelGeneration(expectedGenId: Long? = null) {
         synchronized(handleLock) {
             if (expectedGenId != null && activeGenId != expectedGenId) return
+            if (activeGenId != 0L) cancelledGenId = activeGenId
             handle.takeIf { it != 0L }?.let {
                 AiLog.note(AiLogKind.ENGINE, ENGINE, "cancel signalled")
                 LlamaNative.cancel(it)

@@ -891,6 +891,39 @@ class GameControllerTest {
     }
 
     @Test
+    fun backgroundPauseCancelsInFlightIdleTalkImmediately() = runTest {
+        var talkStarted = false
+        var talkCancelled = false
+        val agent = object : PlayerAgent {
+            override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply =
+                AgentReply(if (context.legal.canCheck) Decision.Check else Decision.Call, null)
+
+            override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? {
+                talkStarted = true
+                try {
+                    awaitCancellation()
+                } finally {
+                    talkCancelled = true
+                }
+            }
+        }
+        val c = controller(brains = brainsOf { _, _ -> agent })
+        c.startQuick(config(opponents = 1, seed = 7L))
+        var guard = 0
+        while (guard++ < 20) {
+            runCurrent()
+            if (talkStarted && c.table.value.humanTurn != null) break
+            c.table.value.humanTurn?.let { c.act(if (it.legal.canCheck) Decision.Check else Decision.Call) }
+        }
+        assertTrue("idle talk started", talkStarted)
+        assertFalse("not cancelled yet", talkCancelled)
+        c.setPaused(PauseReason.Background, true)
+        runCurrent()
+        assertTrue("background pause cancelled in-flight talk", talkCancelled)
+        c.stop()
+    }
+
+    @Test
     fun botToBotTurnsNeverInvokeTalkBetweenBots() = runTest {
         val talkSeats = mutableListOf<Int>()
         val decideSeats = mutableListOf<Int>()
