@@ -33,6 +33,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.bradflaugher.pokersi.debug.AiLog
 import com.bradflaugher.pokersi.debug.AiLogKind
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -118,6 +119,8 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
 
     /** Model expected to be loaded in this session (cleared only by explicit [unload] or permanent failure). */
     @Volatile private var activeModel: LocalModel? = null
+    /** Model IDs that have already loaded cleanly in this process (a later native failure is transient). */
+    private val loadedModelIds = mutableSetOf<String>()
 
     private enum class LoadOutcome { Loaded, TransientFailure, PermanentFailure }
 
@@ -332,22 +335,25 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
         val (path, size) = try {
             when (location) {
                 is ModelLocation.FilePath -> {
-                    if (!location.file.isFile) error("the file is gone")
+                    if (!location.file.isFile) throw FileNotFoundException("the file is gone")
                     location.file.path to location.file.length()
                 }
                 is ModelLocation.Document -> {
-                    val pfd = app.contentResolver.openFileDescriptor(location.uri, "r") ?: error("no access")
+                    val pfd = app.contentResolver.openFileDescriptor(location.uri, "r")
+                        ?: throw FileNotFoundException("no access")
                     descriptor = pfd
                     "fd:${pfd.fd}" to pfd.statSize
                 }
             }
         } catch (e: Exception) {
-            // Includes SecurityException when a picked folder's permission was revoked.
             Log.w(TAG, "open failed", e)
             closeDescriptor()
             setState(EngineState.Failed("Can't open ${model.name}: ${e.message}"))
             recovery.onLoadFinished(false)
-            return LoadOutcome.PermanentFailure
+            // Missing files and revoked SAF grants are permanent; transient provider I/O errors
+            // (e.g. a document provider restarting after boot/wake) should keep the model remembered.
+            val permanent = e is FileNotFoundException || e is SecurityException
+            return if (permanent) LoadOutcome.PermanentFailure else LoadOutcome.TransientFailure
         }
         val memory = ActivityManager.MemoryInfo()
         app.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
@@ -368,9 +374,12 @@ class LlamaEngine private constructor(context: Context) : LlmBackend {
             closeDescriptor()
             setState(EngineState.Failed("${model.name} didn't load. The file may be damaged or too big for this phone."))
             recovery.onLoadFinished(false)
-            LoadOutcome.PermanentFailure
+            // If this exact model already loaded cleanly in this session, a later native load failure
+            // is transient memory pressure rather than a corrupt file — keep auto-recovery armed.
+            if (model.id in loadedModelIds) LoadOutcome.TransientFailure else LoadOutcome.PermanentFailure
         } else {
             synchronized(handleLock) { handle = h }
+            loadedModelIds += model.id
             activeModel = model
             remember(model)
             setState(EngineState.Ready(model.id, model.name, LlamaNative.describe(h)))

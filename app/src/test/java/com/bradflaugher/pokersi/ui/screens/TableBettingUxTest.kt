@@ -455,6 +455,28 @@ class TableBettingUxTest {
         }
     }
 
+    @Test
+    fun preActionFoldAccessibilitySaysFoldNowWhileCheckFoldWaits() {
+        registerComponentActivity()
+        val base = ScreenshotScenes.holdemWaiting(selected = null)
+        val freeCheck = base.copy(preAction = PreActionUi(toCall = 0, stack = 1000, selected = null))
+        val facingBet = base.copy(preAction = PreActionUi(toCall = 60, stack = 1000, selected = null))
+
+        runComposeUiTest {
+            var state by mutableStateOf(freeCheck)
+            setContent {
+                CompositionLocalProvider(LocalPixelRenderMode provides PixelRenderMode.Static) {
+                    PixelTheme { TableScreen(state, TableCallbacks()) }
+                }
+            }
+            onNodeWithContentDescription("When it's your turn: check or fold").assertIsDisplayed()
+
+            runOnIdle { state = facingBet }
+            waitForIdle()
+            onNodeWithContentDescription("Fold now").assertIsDisplayed()
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private fun assertWithinRoot(node: SemanticsNodeInteraction, rootBottom: Float) {

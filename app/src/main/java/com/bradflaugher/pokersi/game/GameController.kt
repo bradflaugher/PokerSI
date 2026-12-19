@@ -553,18 +553,69 @@ class GameController(
         d.complete(decision)
     }
 
+    /** Active interruptible wait in [playHand]/[botAct] (cancelled on early fold). */
+    private var handWaitJob: Job? = null
+
     /**
      * Picks [choice] as the advance action to play when the turn comes round,
      * or un-picks it if it is already picked. Ignored unless the toggles are on
      * offer ([TableUiState.preAction]) and [choice] is one of them.
+     *
+     * Tapping FOLD while already facing a bet ([PreAction.CheckFold] with
+     * `toCall > 0`, e.g. small blind preflop) folds immediately instead of
+     * waiting for the opponents ahead to finish thinking; when checking is
+     * free (`toCall == 0`, e.g. big blind), CHECK/FOLD stays armed and waits
+     * so you can still check for free if nobody raises.
      */
     fun togglePreAction(choice: PreAction) {
         val h = hand ?: return
         val ui = preActionUi(h) ?: return
         if (choice !in ui.options) return
+        if (choice == PreAction.CheckFold && ui.toCall > 0) {
+            foldEarlyNow(h)
+            return
+        }
         preAction = if (preAction == choice) null else choice
         preActionNote = null
         publish()
+    }
+
+    /**
+     * Folds seat 0 ahead of their turn (only when facing a bet) and, when fast
+     * fold is on or the hand ended, cancels any in-flight opponent thinking so
+     * House Bot finishes the hand at once.
+     */
+    private fun foldEarlyNow(h: Hand) {
+        if (!h.foldEarly(0)) return
+        humanActs++
+        clearPreAction()
+        openingGreeted = false
+        if (runState != null) saveForfeit(h)
+        flushHandLog(h)
+        if (h.isFinished || outOfIt(h) || (thinkingSeat != null && h.toAct != thinkingSeat)) {
+            interruptHandWait()
+        }
+        publish()
+    }
+
+    private fun interruptHandWait() {
+        handWaitJob?.cancel()
+        handWaitJob = null
+    }
+
+    private suspend fun <T> runInterruptible(block: suspend () -> T): T? {
+        val game = currentCoroutineContext()[Job]
+        val waitJob = Job(game)
+        handWaitJob = waitJob
+        return try {
+            withContext(waitJob) { block() }
+        } catch (e: CancellationException) {
+            if (game?.isActive == false) throw e
+            null
+        } finally {
+            if (handWaitJob === waitJob) handWaitJob = null
+            waitJob.cancel()
+        }
     }
 
     /**
@@ -590,6 +641,12 @@ class GameController(
         val picked = preAction ?: return
         if (h.isFinished) return
         val legal = h.legalActions(0)
+        // Armed CHECK/FOLD waited to see if we could check for free; once a bet/raise
+        // comes in with more opponents still ahead, fold at once so fast-fold takes over.
+        if (picked == PreAction.CheckFold && legal.toCall > 0 && fastFold.value && h.toAct != 0) {
+            foldEarlyNow(h)
+            return
+        }
         if (picked.stillValid(legal.toCall, topBet(h))) return
         preAction = null
         preActionNote = when (picked) {
@@ -654,6 +711,7 @@ class GameController(
      */
     fun stop() {
         cancelIdleTalk()
+        interruptHandWait()
         pendingBotTalk = null
         job?.cancel()
         job = null
@@ -733,9 +791,9 @@ class GameController(
         if (greeting != null) {
             awaitUnpaused()
             val wait = pacing.greetingHoldAt(greeting, speed.value.factor)
-            if (wait > 0) delay(wait)
+            if (wait > 0 && !outOfIt(h) && !h.isFinished) runInterruptible { delay(wait) }
         } else {
-            pause(pacing.dealMs)
+            if (!outOfIt(h) && !h.isFinished) runInterruptible { pause(pacing.dealMs) }
         }
 
         var street = h.street
@@ -751,7 +809,7 @@ class GameController(
                 // readable across the street deal instead of flashing away after 350 ms.
                 if (pacing.chatterHoldMs <= 0) clearChatter()
                 publish()
-                if (!outOfIt(h)) pause(pacing.streetMs)
+                if (!outOfIt(h) && !h.isFinished) runInterruptible { pause(pacing.streetMs) }
             }
             if (seat == 0) humanAct(h) else {
                 botAct(h, seat)
@@ -759,7 +817,7 @@ class GameController(
             }
             flushHandLog(h)
             publish()
-            if (!outOfIt(h)) pause(pacing.actionMs)
+            if (!outOfIt(h) && !h.isFinished) runInterruptible { pause(pacing.actionMs) }
         }
 
         // All-in run-outs: turn the remaining board cards one street at a time.
@@ -844,21 +902,27 @@ class GameController(
     private fun outOfIt(h: Hand): Boolean =
         fastFold.value && autopilot == null && h.snapshot(0).seats.firstOrNull { it.seat == 0 }?.folded == true
 
+    private suspend fun fastBotAct(h: Hand, seat: Int) {
+        thinkingSeat = null
+        streamingSeat = null
+        removeChatter(seat)
+        // The House Bot's equity sampling is real work: off the table's thread, like any agent.
+        val ctx = h.context(seat)
+        val reply = withContext(compute) { fallbacks[seat].decideNow(ctx) }
+        // A pause that began while it was deciding holds the hand, as for any opponent.
+        awaitUnpaused()
+        if (h.isFinished || h.toAct != seat) return
+        h.apply(seat, reply.decision)
+    }
+
     private suspend fun botAct(h: Hand, seat: Int) {
         cancelIdleTalk()
         pendingBotTalk = null
         openingGreeted = false
         awaitUnpaused()
+        if (h.isFinished || h.toAct != seat) return
         if (outOfIt(h)) {
-            thinkingSeat = null
-            streamingSeat = null
-            removeChatter(seat)
-            // The House Bot's equity sampling is real work: off the table's thread, like any agent.
-            val ctx = h.context(seat)
-            val reply = withContext(compute) { fallbacks[seat].decideNow(ctx) }
-            // A pause that began while it was deciding holds the hand, as for any opponent.
-            awaitUnpaused()
-            h.apply(seat, reply.decision)
+            fastBotAct(h, seat)
             return
         }
         val id = ++decisionId
@@ -868,22 +932,46 @@ class GameController(
         val ctx = h.context(seat)
         val started = clockMs()
         // Table talk streams in on the agent's thread (the LLM's inference thread):
-        // hop back to the table's thread, as a child of this game so leaving cancels it.
-        val game = currentCoroutineContext()[Job]
+        // hop back to the table's thread, as a child of this wait so leaving or an
+        // early fold cancels it.
         val talks = tableTalk.value
         val blur = blurFor(h, seat, ctx)
         val blurStreaming = blurFor(h, seat, ctx, streaming = true)
-        val onChatter: (String) -> Unit = { text ->
-            if (talks) scope.launch(game ?: Job()) { streamChatter(id, seat, blurStreaming(text)) }
+        val reply = runInterruptible {
+            val waitCtx = currentCoroutineContext()[Job]
+            val onChatter: (String) -> Unit = { text ->
+                if (talks) scope.launch(waitCtx ?: Job()) { streamChatter(id, seat, blurStreaming(text)) }
+            }
+            val r = decideSafely(agents[seat], fallbacks[seat], ctx, onChatter)
+            val elapsed = (clockMs() - started).coerceAtLeast(0L)
+            if (elapsed >= SLOW_DECISION_MS) {
+                talkCooldownUntilMs = clockMs() + THERMAL_COOLDOWN_MS
+                AiLog.note(AiLogKind.TABLE, TABLE, "slow decision (${elapsed} ms) — pausing idle talk to cool down")
+            }
+            pause((pacing.thinkMinMs - elapsed).coerceAtLeast(0))
+            r
         }
-        val reply = decideSafely(agents[seat], fallbacks[seat], ctx, onChatter)
-        val elapsed = (clockMs() - started).coerceAtLeast(0L)
-        if (elapsed >= SLOW_DECISION_MS) {
-            talkCooldownUntilMs = clockMs() + THERMAL_COOLDOWN_MS
-            AiLog.note(AiLogKind.TABLE, TABLE, "slow decision (${elapsed} ms) — pausing idle talk to cool down")
+        if (h.isFinished || h.toAct != seat) {
+            thinkingSeat = null
+            streamingSeat = null
+            removeChatter(seat)
+            return
         }
-        pause((pacing.thinkMinMs - elapsed).coerceAtLeast(0))
+        if (reply == null || outOfIt(h)) {
+            fastBotAct(h, seat)
+            return
+        }
         awaitUnpaused()
+        if (h.isFinished || h.toAct != seat) {
+            thinkingSeat = null
+            streamingSeat = null
+            removeChatter(seat)
+            return
+        }
+        if (outOfIt(h)) {
+            fastBotAct(h, seat)
+            return
+        }
         val decision = reply.decision
         thinkingSeat = null
         streamingSeat = null

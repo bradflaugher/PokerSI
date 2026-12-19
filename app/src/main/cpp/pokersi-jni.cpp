@@ -27,7 +27,9 @@ namespace {
 std::atomic<bool> backends_loaded{false};
 
 void log_callback(ggml_log_level level, const char *text, void *) {
-    if (level >= GGML_LOG_LEVEL_WARN) {
+    // GGML_LOG_LEVEL_CONT (5) is higher than ERROR (4) and prints progress dots
+    // during model load; only forward real warnings and errors.
+    if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR) {
         __android_log_print(level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_WARN, TAG, "%s", text);
     }
 }
@@ -102,6 +104,7 @@ jstring new_jstring(JNIEnv *env, const std::string &s) {
 extern "C" JNIEXPORT void JNICALL
 Java_com_bradflaugher_pokersi_llm_LlamaNative_init(JNIEnv *env, jobject, jstring native_lib_dir) {
     if (backends_loaded.exchange(true)) return;
+    ggml_log_set(log_callback, nullptr);
     llama_log_set(log_callback, nullptr);
     std::string dir = to_string(env, native_lib_dir);
     if (!dir.empty()) {
@@ -122,12 +125,21 @@ Java_com_bradflaugher_pokersi_llm_LlamaNative_loadModel(JNIEnv *env, jobject, js
         // Never let a C++ exception unwind through the JNI frame (that aborts the app).
         POKERSI_LOGE("load failed: %s", e.what());
         return 0;
+    } catch (...) {
+        POKERSI_LOGE("load failed: unknown C++ exception");
+        return 0;
     }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_bradflaugher_pokersi_llm_LlamaNative_freeModel(JNIEnv *, jobject, jlong handle) {
-    pokersi::free_engine(reinterpret_cast<Engine *>(handle));
+    try {
+        pokersi::free_engine(reinterpret_cast<Engine *>(handle));
+    } catch (const std::exception &e) {
+        POKERSI_LOGE("free failed: %s", e.what());
+    } catch (...) {
+        POKERSI_LOGE("free failed: unknown C++ exception");
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -135,6 +147,10 @@ Java_com_bradflaugher_pokersi_llm_LlamaNative_describe(JNIEnv *env, jobject, jlo
     try {
         return new_jstring(env, pokersi::describe(reinterpret_cast<Engine *>(handle)));
     } catch (const std::exception &e) {
+        POKERSI_LOGW("describe failed: %s", e.what());
+        return new_jstring(env, "");
+    } catch (...) {
+        POKERSI_LOGW("describe failed: unknown C++ exception");
         return new_jstring(env, "");
     }
 }
@@ -155,9 +171,10 @@ Java_com_bradflaugher_pokersi_llm_LlamaNative_generate(JNIEnv *env, jobject, jlo
     auto *engine = reinterpret_cast<Engine *>(handle);
     if (engine == nullptr) return new_jstring(env, "");
 
+    if (roles == nullptr || contents == nullptr) return new_jstring(env, "");
     std::vector<common_chat_msg> messages;
     jsize count = env->GetArrayLength(roles);
-    if (contents == nullptr || env->GetArrayLength(contents) != count) return new_jstring(env, "");
+    if (env->GetArrayLength(contents) != count) return new_jstring(env, "");
     for (jsize i = 0; i < count; i++) {
         auto jrole = static_cast<jstring>(env->GetObjectArrayElement(roles, i));
         auto jcontent = static_cast<jstring>(env->GetObjectArrayElement(contents, i));
@@ -172,8 +189,11 @@ Java_com_bradflaugher_pokersi_llm_LlamaNative_generate(JNIEnv *env, jobject, jlo
     jmethodID on_token = nullptr;
     if (callback != nullptr) {
         jclass cls = env->GetObjectClass(callback);
-        on_token = env->GetMethodID(cls, "onToken", "(Ljava/lang/String;)Z");
-        env->DeleteLocalRef(cls);
+        if (cls != nullptr) {
+            on_token = env->GetMethodID(cls, "onToken", "(Ljava/lang/String;)Z");
+            env->DeleteLocalRef(cls);
+        }
+        if (env->ExceptionCheck()) return nullptr;
     }
 
     bool threw = false;
@@ -196,12 +216,21 @@ Java_com_bradflaugher_pokersi_llm_LlamaNative_generate(JNIEnv *env, jobject, jlo
     }
 
     std::string output;
+    pokersi::GenerateStats stats;
     try {
         output = pokersi::generate(engine, messages, to_string(env, jgrammar), max_tokens, temperature,
-                                   static_cast<uint32_t>(seed), on_text);
+                                   static_cast<uint32_t>(seed), on_text, &stats);
+        if (stats.generated_tokens > 0 && stats.generate_ms > 0.0) {
+            const double tok_s = stats.generated_tokens / (stats.generate_ms / 1000.0);
+            POKERSI_LOGI("gen: prompt=%d (cached=%d) %.0fms, %d tok %.0fms (%.1f tok/s, resamples=%d)",
+                         stats.prompt_tokens, stats.prompt_cached, stats.prompt_ms,
+                         stats.generated_tokens, stats.generate_ms, tok_s, stats.grammar_resamples);
+        }
     } catch (const std::exception &e) {
         // Never let a C++ exception unwind through the JNI frame (that aborts the app).
         POKERSI_LOGE("generate failed: %s", e.what());
+    } catch (...) {
+        POKERSI_LOGE("generate failed: unknown C++ exception");
     }
     if (threw) return nullptr;
     return new_jstring(env, output);

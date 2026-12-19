@@ -1,1 +1,3 @@
-Fixed: the main menu's bottom opponent status bar now extends cleanly in black all the way to the bottom edge behind swipe gesture navigation instead of cutting off above the felt.
+- Faster play: tap FOLD before your turn when facing a blind or bet to fold right away and let House Bot finish the hand; CHECK/FOLD still waits so you can check for free.
+- Much more reliable AI opponents: models now reload automatically after backgrounding, low memory, or timeouts instead of stalling.
+- Hardened on-device LLM engine: CPU-only pinning, low-memory mmap fallback, KV-cache recovery, and safer native guards.
