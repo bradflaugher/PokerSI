@@ -29,12 +29,16 @@ class LlmBrains(private val engine: LlamaEngine, scope: CoroutineScope) : Oppone
 
     override val starting: StateFlow<Boolean> get() = engine.starting
 
+    override fun onForeground() = engine.onForeground()
+
+    override fun onBackground() = engine.onBackground()
+
     override fun agentFor(seat: Int, opponent: OpponentProfile, fallback: PlayerAgent, talk: TableTalk, talks: () -> Boolean): PlayerAgent {
         // Seeded afresh at every table, so a familiar face doesn't replay the same talk.
         val llm = LlmAgent(engine, opponent.toPersona(), fallback, talk, random = Random(opponent.avatarSeed xor System.nanoTime()), talks = talks)
         return object : PlayerAgent {
             override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply =
-                if (engine.isReady) llm.decide(context, onChatter) else fallback.decide(context, onChatter)
+                if (engine.awaitReady()) llm.decide(context, onChatter) else fallback.decide(context, onChatter)
 
             override suspend fun talk(context: DecisionContext?, onChatter: (String) -> Unit): String? =
                 if (engine.isReady) llm.talk(context, onChatter) else null

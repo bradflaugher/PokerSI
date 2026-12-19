@@ -31,6 +31,12 @@ interface OpponentBrains {
     val starting: StateFlow<Boolean> get() = NOT_STARTING
 
     fun agentFor(seat: Int, opponent: OpponentProfile, fallback: PlayerAgent, talk: TableTalk, talks: () -> Boolean = { true }): PlayerAgent
+
+    /** Called when the app returns to the foreground so a model can recover after idle/backgrounding. */
+    fun onForeground() = Unit
+
+    /** Called when the app leaves the foreground so active generation stops cleanly. */
+    fun onBackground() = Unit
 }
 
 private val NOT_STARTING: StateFlow<Boolean> = MutableStateFlow(false)

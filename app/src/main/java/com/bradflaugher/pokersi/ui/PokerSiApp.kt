@@ -125,12 +125,14 @@ fun PokerSiApp(vm: PokerViewModel) {
     rememberLoungeMusic(music, musicVolume.gain, playing = inForeground, track = musicTrack)
     val haptic = LocalHapticFeedback.current
     // Bots (and their model) don't play on while nobody is looking, and music pauses too.
-    LifecycleStartEffect(vm.controller) {
+    LifecycleStartEffect(vm.controller, vm.brains) {
         inForeground = true
+        vm.brains.onForeground()
         vm.controller.setPaused(PauseReason.Background, false)
         onStopOrDispose {
             inForeground = false
             vm.controller.setPaused(PauseReason.Background, true)
+            vm.brains.onBackground()
         }
     }
     PixelTheme(

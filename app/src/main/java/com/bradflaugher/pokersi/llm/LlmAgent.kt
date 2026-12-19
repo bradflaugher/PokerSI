@@ -73,7 +73,7 @@ class LlmAgent(
     override suspend fun decide(context: DecisionContext, onChatter: (String) -> Unit): AgentReply {
         val start = now()
         synchronized(pendingLock) { pendingTalk = null }
-        if (!engine.isReady) return fallBack(context, onChatter, null, "no model")
+        if (!engine.awaitReady()) return fallBack(context, onChatter, null, "no model")
 
         val plan = TalkPlan.make(context, persona, talk, random, lastHintKind, alwaysSpeak = alwaysTalks)
             .let { if (talks()) it else it.copy(speak = false, catchphraseOk = false) }
